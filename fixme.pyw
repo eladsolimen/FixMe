@@ -36,9 +36,13 @@ def _cfg_value(key, env, default):
 
 MODEL = _cfg_value("model", "FIXME_MODEL", "claude-haiku-5.5")
 REASONING_EFFORT = _cfg_value("effort", "FIXME_EFFORT", "low")
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 SESSION_ROTATE_AFTER = 25  # start a fresh Copilot session after this many fixes
-DEFAULT_HOTKEY = (0x0002 | 0x0001, ord("F"))  # MOD_CONTROL | MOD_ALT, F
+STYLE_NAMES = {"polish": "Fix + rephrase", "fix": "Fix spelling only"}
+# one global shortcut per style; MOD_CONTROL | MOD_ALT (+F / +G). vk 0 = turned off
+DEFAULT_HOTKEYS = {"polish": (0x0002 | 0x0001, ord("F")), "fix": (0x0002 | 0x0001, ord("G"))}
+HOTKEY_IDS = {"polish": 1, "fix": 2}
+HOTKEY_CFG = {"polish": ("hotkey_mods", "hotkey_vk"), "fix": ("fix_hotkey_mods", "fix_hotkey_vk")}
 DOUBLE_TAB_WINDOW = 0.35  # seconds between two Tab presses to count as "fix"
 MAX_CHARS = 6000  # safety net when nothing is selected and Ctrl+A grabs a whole document
 TIMEOUT_SEC = 90
@@ -362,6 +366,8 @@ MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5
 
 
 def hotkey_label(mods, vk):
+    if not vk:
+        return "Off"
     parts = [n for bit, n in ((2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")) if mods & bit]
     if 0x70 <= vk <= 0x87:
         key = f"F{vk - 0x6F}"
@@ -401,7 +407,8 @@ class Tray:
         self.hicon = (user32.LoadImageW(None, resource_path("fixme.ico"), 1, size, size, 0x10)  # LR_LOADFROMFILE
                       or user32.LoadIconW(None, ctypes.c_void_p(32512)))  # IDI_APPLICATION
         self._notify(NIM_ADD)
-        self._apply_hotkey(*self.app.hotkey)
+        for mode, (mods, vk) in self.app.hotkeys.items():
+            self._apply_hotkey(HOTKEY_IDS[mode], mods, vk)
         if not self.app.double_tab.install():
             self.app.events.put(("toast", "Couldn't install the double-Tab keyboard hook", "err"))
         msg = wintypes.MSG()
@@ -429,22 +436,27 @@ class Tray:
     def remove(self):
         self._notify(NIM_DELETE)
 
-    def post_hotkey(self, mods, vk):
-        """Thread-safe: (re)register the global hotkey; vk=0 just unregisters it."""
+    def post_hotkey(self, mode, mods, vk):
+        """Thread-safe: (re)register a style's global hotkey; vk=0 just unregisters it."""
         if self.hwnd:
-            user32.PostMessageW(self.hwnd, WM_SET_HOTKEY, mods, vk)
+            user32.PostMessageW(self.hwnd, WM_SET_HOTKEY, (HOTKEY_IDS[mode] << 16) | mods, vk)
 
-    def _apply_hotkey(self, mods, vk):
-        user32.UnregisterHotKey(self.hwnd, 1)
+    def _apply_hotkey(self, hid, mods, vk):
+        user32.UnregisterHotKey(self.hwnd, hid)
         if vk:
-            ok = bool(user32.RegisterHotKey(self.hwnd, 1, mods | 0x4000, vk))  # MOD_NOREPEAT
-            self.app.events.put(("hotkey", ok, mods, vk))
+            ok = bool(user32.RegisterHotKey(self.hwnd, hid, mods | 0x4000, vk))  # MOD_NOREPEAT
+            mode = next(m for m, i in HOTKEY_IDS.items() if i == hid)
+            self.app.events.put(("hotkey", mode, ok, mods, vk))
 
     def _menu(self):
+        hk = self.app.hotkeys
         m = user32.CreatePopupMenu()
         user32.AppendMenuW(m, 0, 1, "Settings…")
-        user32.AppendMenuW(m, 0, 2, f"Fix now\t{hotkey_label(*self.app.hotkey)}")
         user32.AppendMenuW(m, 0x800, 0, None)  # separator
+        for cmd, mode in ((2, "polish"), (6, "fix")):
+            label = STYLE_NAMES[mode] + (f"\t{hotkey_label(*hk[mode])}" if hk[mode][1] else "")
+            user32.AppendMenuW(m, 0, cmd, label)
+        user32.AppendMenuW(m, 0x800, 0, None)
         user32.AppendMenuW(m, 0x8 if self.app.cfg.get("show_button", True) else 0, 3, "Show floating button")
         user32.AppendMenuW(m, 0x8 if self.app.cfg.get("double_tab", True) else 0, 4, "Double-Tab to fix")
         user32.AppendMenuW(m, 0x800, 0, None)
@@ -456,7 +468,8 @@ class Tray:
         cmd = user32.TrackPopupMenu(m, 0x100 | 0x80 | 0x2 | 0x20, pt.x, pt.y, 0, self.hwnd, None)
         user32.PostMessageW(self.hwnd, 0, 0, 0)
         user32.DestroyMenu(m)
-        ev = {1: ("settings",), 2: ("trigger",), 3: ("toggle_button",), 4: ("toggle_double_tab",), 5: ("exit",)}.get(cmd)
+        ev = {1: ("settings",), 2: ("trigger", "polish"), 6: ("trigger", "fix"), 3: ("toggle_button",),
+              4: ("toggle_double_tab",), 5: ("exit",)}.get(cmd)
         if ev:
             self.app.events.put(ev)
 
@@ -467,11 +480,12 @@ class Tray:
             elif lp == 0x205:  # WM_RBUTTONUP
                 self._menu()
             return 0
-        if msg == 0x0312:  # WM_HOTKEY
-            self.app.events.put(("trigger",))
+        if msg == 0x0312:  # WM_HOTKEY, wp = hotkey id
+            mode = next((m for m, i in HOTKEY_IDS.items() if i == wp), None)
+            self.app.events.put(("trigger", mode))
             return 0
         if msg == WM_SET_HOTKEY:
-            self._apply_hotkey(wp, lp)
+            self._apply_hotkey(wp >> 16, wp & 0xFFFF, lp)
             return 0
         if msg == WM_SHOW_SETTINGS:  # FixMe was launched again while running
             self.app.events.put(("settings",))
@@ -898,23 +912,29 @@ class SettingsWindow:
         self.model_box.bind("<<ComboboxSelected>>", self.on_model)
         self.model_ids = []
         row += 1
-        ttk.Label(w, text="Style", font=f).grid(row=row, column=0, columnspan=2, sticky="w")
+        ttk.Label(w, text="Default style", font=f).grid(row=row, column=0, columnspan=2, sticky="w")
         styles = ttk.Frame(w)
         styles.grid(row=row, column=1, columnspan=2, sticky="e")
-        ttk.Radiobutton(styles, text="Fix spelling & grammar", variable=app.mode, value="fix",
+        ttk.Radiobutton(styles, text=STYLE_NAMES["polish"], variable=app.mode, value="polish",
                         command=app._save_cfg).pack(side="left")
-        ttk.Radiobutton(styles, text="Fix + rephrase", variable=app.mode, value="polish",
+        ttk.Radiobutton(styles, text=STYLE_NAMES["fix"], variable=app.mode, value="fix",
                         command=app._save_cfg).pack(side="left", padx=(10, 0))
+        row += 1
+        ttk.Label(w, text="Used by Tab Tab and the floating button.", font=("Segoe UI", 8),
+                  foreground=self.GREY).grid(row=row, column=1, columnspan=2, sticky="e")
         row += 1
 
         section("Shortcuts")
-        ttk.Label(w, text="Fix shortcut", font=f).grid(row=row, column=0, columnspan=2, sticky="w")
-        self.hk_var = tk.StringVar()
-        ttk.Label(w, textvariable=self.hk_var, font=("Segoe UI", 9, "bold")).grid(row=row, column=1, sticky="e", padx=12)
-        self.hk_btn = ttk.Button(w, text="Change…", command=self.start_capture, width=16)
-        self.hk_btn.grid(row=row, column=2, sticky="e", pady=2)
-        row += 1
-        ttk.Checkbutton(w, text="Tap Tab twice quickly to fix", variable=app.double_tab_on,
+        self.hk_vars, self.hk_btns = {}, {}
+        for mode in ("polish", "fix"):
+            ttk.Label(w, text=STYLE_NAMES[mode], font=f).grid(row=row, column=0, columnspan=2, sticky="w")
+            self.hk_vars[mode] = tk.StringVar()
+            ttk.Label(w, textvariable=self.hk_vars[mode], font=("Segoe UI", 9, "bold")).grid(
+                row=row, column=1, sticky="e", padx=12)
+            self.hk_btns[mode] = ttk.Button(w, text="Change…", width=16, command=lambda m=mode: self.start_capture(m))
+            self.hk_btns[mode].grid(row=row, column=2, sticky="e", pady=2)
+            row += 1
+        ttk.Checkbutton(w, text="Tap Tab twice quickly to fix (default style)", variable=app.double_tab_on,
                         command=app._toggle_double_tab).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
 
@@ -1021,35 +1041,49 @@ class SettingsWindow:
 
     # ---- shortcut capture
     def update_hotkey(self):
-        self.hk_var.set(hotkey_label(*self.app.hotkey))
+        for mode, var in self.hk_vars.items():
+            if self.capturing != mode:
+                var.set(hotkey_label(*self.app.hotkeys[mode]))
 
-    def start_capture(self):
-        self.capturing = True
-        self.hk_var.set("Press the new shortcut… (Esc cancels)")
-        self.hk_btn.state(["disabled"])
-        self.app.tray.post_hotkey(0, 0)  # release the old one so pressing it here doesn't fire a fix
+    def start_capture(self, mode):
+        if self.capturing:
+            self.stop_capture(None)
+        self.capturing = mode
+        self.hk_vars[mode].set("Press keys… (Esc cancel, Backspace off)")
+        self.hk_btns[mode].state(["disabled"])
+        self.app.tray.post_hotkey(mode, 0, 0)  # release the old one so pressing it here doesn't fire a fix
         self.win.bind("<KeyPress>", self.on_key)
         self.win.focus_force()
 
     def stop_capture(self, new):
-        self.capturing = False
+        mode, self.capturing = self.capturing, None
         self.win.unbind("<KeyPress>")
-        self.hk_btn.state(["!disabled"])
-        self.app.tray.post_hotkey(*(new or self.app.hotkey))
+        self.hk_btns[mode].state(["!disabled"])
+        if new == (0, 0):
+            self.app.set_hotkey(mode, 0, 0)
+        else:
+            self.app.tray.post_hotkey(mode, *(new or self.app.hotkeys[mode]))  # result arrives as a "hotkey" event
         self.update_hotkey()
 
     def on_key(self, e):
-        vk = e.keycode
+        vk, mode = e.keycode, self.capturing
         if vk in MODIFIER_VKS:
             return "break"
         if vk == 0x1B:  # Esc
             self.stop_capture(None)
             return "break"
+        if vk == 0x08:  # Backspace: turn this shortcut off
+            self.stop_capture((0, 0))
+            return "break"
         mods = current_modifiers()
         if not mods & (1 | 2 | 8):
-            self.hk_var.set("Use Ctrl, Alt or Win together with a key")
+            self.hk_vars[mode].set("Use Ctrl, Alt or Win with a key")
             return "break"
-        self.stop_capture((mods, vk))  # result arrives as a "hotkey" event
+        other = next(m for m in self.app.hotkeys if m != mode)
+        if self.app.hotkeys[other] == (mods, vk):
+            self.hk_vars[mode].set(f"Already used for {STYLE_NAMES[other]}")
+            return "break"
+        self.stop_capture((mods, vk))
         return "break"
 
 
@@ -1090,19 +1124,23 @@ class FixMe:
         self.cv.bind("<ButtonRelease-1>", self._release)
         self.cv.bind("<Button-3>", self._menu)
 
-        self.mode = tk.StringVar(value=self.cfg.get("mode", "fix"))
+        self.mode = tk.StringVar(value=self.cfg.get("mode", "polish"))
         self.double_tab_on = tk.BooleanVar(value=self.cfg.get("double_tab", True))
         self.show_button_on = tk.BooleanVar(value=self.cfg.get("show_button", True))
-        self.hotkey = (self.cfg.get("hotkey_mods", DEFAULT_HOTKEY[0]), self.cfg.get("hotkey_vk", DEFAULT_HOTKEY[1]))
+        self.hotkeys = {}
+        for mode, (mk, vk_key) in HOTKEY_CFG.items():
+            self.hotkeys[mode] = (self.cfg.get(mk, DEFAULT_HOTKEYS[mode][0]), self.cfg.get(vk_key, DEFAULT_HOTKEYS[mode][1]))
         self.settings = None
-        self.double_tab = DoubleTab(lambda: self.events.put(("trigger",)), self.double_tab_on.get())
+        self.double_tab = DoubleTab(lambda: self.events.put(("trigger", None)), self.double_tab_on.get())
         self.menu = tk.Menu(self.root, tearoff=0)
-        self.menu.add_command(label=f"Fix now  ({hotkey_label(*self.hotkey)})", command=self.trigger)
+        self.menu.add_command(command=lambda: self.trigger("polish"))
+        self.menu.add_command(command=lambda: self.trigger("fix"))
+        self._update_menu_labels()
         self.menu.add_command(label="Settings…", command=self.open_settings)
         self.menu.add_separator()
         self.menu.add_checkbutton(label="Double-Tab to fix", variable=self.double_tab_on, command=self._toggle_double_tab)
-        self.menu.add_radiobutton(label="Fix spelling && grammar", variable=self.mode, value="fix", command=self._save_cfg)
-        self.menu.add_radiobutton(label="Fix + rephrase nicely", variable=self.mode, value="polish", command=self._save_cfg)
+        self.menu.add_radiobutton(label=f"Default: {STYLE_NAMES['polish']}", variable=self.mode, value="polish", command=self._save_cfg)
+        self.menu.add_radiobutton(label=f"Default: {STYLE_NAMES['fix']}", variable=self.mode, value="fix", command=self._save_cfg)
         self.menu.add_separator()
         self.menu.add_command(label="Hide this button", command=lambda: (self.show_button_on.set(False), self._toggle_button()))
         self.menu.add_command(label="Exit", command=self.quit)
@@ -1171,8 +1209,9 @@ class FixMe:
         if self.root.winfo_viewable():
             self.cfg.update(x=self.root.winfo_x(), y=self.root.winfo_y())
         self.cfg.update(mode=self.mode.get(), double_tab=self.double_tab_on.get(),
-                        show_button=self.show_button_on.get(),
-                        hotkey_mods=self.hotkey[0], hotkey_vk=self.hotkey[1])
+                        show_button=self.show_button_on.get())
+        for mode, (mk, vk_key) in HOTKEY_CFG.items():
+            self.cfg[mk], self.cfg[vk_key] = self.hotkeys[mode]
         try:
             with open(CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(self.cfg, f, indent=2)
@@ -1190,17 +1229,29 @@ class FixMe:
             self.root.withdraw()
         self._save_cfg()
 
-    def _on_hotkey(self, ok, mods, vk):
-        label = hotkey_label(mods, vk)
+    def _update_menu_labels(self):
+        for i, mode in enumerate(("polish", "fix")):
+            hk = self.hotkeys[mode]
+            self.menu.entryconfig(i, label=STYLE_NAMES[mode] + (f"  ({hotkey_label(*hk)})" if hk[1] else ""))
+
+    def set_hotkey(self, mode, mods, vk):
+        self.hotkeys[mode] = (mods, vk)
+        self._save_cfg()
+        self._update_menu_labels()
+        self._set_state("busy" if self.busy else "idle")  # refresh the tray tooltip
+        if self.settings and self.settings.win.winfo_exists():
+            self.settings.update_hotkey()
+
+    def _on_hotkey(self, mode, ok, mods, vk):
+        label, current = hotkey_label(mods, vk), self.hotkeys[mode]
         if ok:
-            self.hotkey = (mods, vk)
-            self._save_cfg()
-            self.menu.entryconfig(0, label=f"Fix now  ({label})")
-        elif (mods, vk) == self.hotkey:
-            self.toast(f"{label} is taken by another app - pick another shortcut in Settings", "err")
+            self.set_hotkey(mode, mods, vk)
+            return
+        if (mods, vk) == current:
+            self.toast(f"{label} ({STYLE_NAMES[mode]}) is taken by another app - pick another one in Settings", "err")
         else:
-            self.toast(f"{label} is taken by another app - keeping {hotkey_label(*self.hotkey)}", "err")
-            self.tray.post_hotkey(*self.hotkey)
+            self.toast(f"{label} is taken by another app - keeping {hotkey_label(*current)}", "err")
+            self.tray.post_hotkey(mode, *current)
         if self.settings and self.settings.win.winfo_exists():
             self.settings.update_hotkey()
 
@@ -1238,7 +1289,7 @@ class FixMe:
             while True:
                 ev = self.events.get_nowait()
                 if ev[0] == "trigger":
-                    self.trigger()
+                    self.trigger(ev[1] if len(ev) > 1 else None)
                 elif ev[0] == "state":
                     self._set_state(ev[1])
                 elif ev[0] == "toast":
@@ -1269,10 +1320,10 @@ class FixMe:
         if state in ("ok", "err"):
             self.root.after(1500, lambda: self._set_state("idle") if not self.busy else None)
         if hasattr(self, "tray"):
-            hk = hotkey_label(*self.hotkey)
+            keys = ", ".join(hotkey_label(*hk) for hk in self.hotkeys.values() if hk[1])
             tip = {"busy": "FixMe - fixing…", "warm": "FixMe - connecting to Copilot…"}.get(state)
             if not tip:
-                tip = (f"FixMe - ready ({hk} or Tab Tab)" if AGENT.status != "error"
+                tip = (f"FixMe - ready (Tab Tab{', ' + keys if keys else ''})" if AGENT.status != "error"
                        else "FixMe - Copilot problem, click for details")
             self.tray.set_tip(tip)
 
@@ -1298,12 +1349,12 @@ class FixMe:
         t.after(6000 if kind == "err" else 4000, t.destroy)
 
     # ---- the actual work
-    def trigger(self):
+    def trigger(self, mode=None):
         if self.busy:
             return
         self.busy = True
         self._set_state("busy")
-        threading.Thread(target=self._work, args=(self.mode.get(),), daemon=True).start()
+        threading.Thread(target=self._work, args=(mode or self.mode.get(),), daemon=True).start()
 
     def _work(self, mode):
         state, orig_clip = "err", None

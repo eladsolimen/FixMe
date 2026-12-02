@@ -15,10 +15,13 @@ i realy wnat this tool to works good   ->   I really want this tool to work well
 ## Features
 
 - **Works in any app:** select text to fix just that part, or select nothing to fix the whole text box.
-- **Three ways to fix:** tap **Tab twice**, press **Ctrl+Alt+F**, or click the floating ✓ button.
+- **Three ways to fix:** tap **Tab twice**, use a shortcut, or click the floating ✓ button.
+- **One shortcut per style:** **Ctrl+Alt+F** fixes and rephrases, **Ctrl+Alt+G** fixes spelling only.
+  Tab Tab and the button use your default style.
 - **Wrong keyboard layout:** typed in Hebrew when you meant English (or the other way round)?
   `ךםהק` → `love`, `akuo` → `שלום`
-- **Two styles:** *Fix spelling & grammar* (small changes only) or *Fix + rephrase*.
+- **Two styles:** *Fix + rephrase* (the default: fixes mistakes and makes the text read clearly) or
+  *Fix spelling & grammar* (fixes mistakes only and keeps your wording).
 - **Fast:** FixMe keeps one Copilot connection open, so each fix takes about a second.
 - **Settings in the tray:** account status, model, shortcut, double-Tab, floating button and start with Windows.
 - **Keeps your clipboard:** whatever you had copied is put back after each fix.
@@ -42,7 +45,9 @@ It has no login or server of its own, and each person's fixes count against thei
 
 | To... | Do this |
 |---|---|
-| Fix what you just wrote | Tap **Tab Tab** quickly, or press **Ctrl+Alt+F** |
+| Fix what you just wrote | Tap **Tab Tab** quickly (default style) |
+| Fix and rephrase | **Ctrl+Alt+F** |
+| Fix spelling only | **Ctrl+Alt+G** |
 | Fix only part of the text | Select it first, then do the above |
 | Open settings | Click the FixMe icon in the taskbar's hidden icons (**^**), or open FixMe from the Start menu again |
 | Move or hide the floating button | Drag it, or right-click it → *Hide this button* |
@@ -59,7 +64,9 @@ Click the tray icon:
 
 - **GitHub Copilot:** which account is signed in, whether FixMe is connected, and *Sign in / Switch account* and *Reconnect* buttons.
 - **Model:** any model your Copilot plan allows. The default is a fast, small model. If your organization has turned it off, FixMe switches to *Auto* by itself.
-- **Fix shortcut:** click *Change…* and press a new key combination (it must include Ctrl, Alt or Win).
+- **Default style:** what Tab Tab and the floating button do.
+- **Shortcuts:** click *Change…* next to a style and press a new key combination (it must include Ctrl, Alt or Win).
+  Press Backspace instead to turn that shortcut off.
 - Turn double-Tab, the floating button, and starting with Windows on or off.
 
 Settings are saved in `%USERPROFILE%\.fixme.json`.

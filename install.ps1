@@ -136,8 +136,9 @@ if (-not $NoLaunch) {
 }
 Say @'
 
-How to use: write some text, then tap Tab twice quickly (or press Ctrl+Alt+F,
-or click the floating button). Select text first to fix only that part.
+How to use: write some text, then tap Tab twice quickly or click the floating button.
+Shortcuts: Ctrl+Alt+F = fix + rephrase, Ctrl+Alt+G = fix spelling only.
+Select text first to fix only that part.
 
 Tip: Start > type "FixMe" > right-click > "Pin to taskbar".
 '@
