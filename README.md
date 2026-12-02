@@ -1,0 +1,100 @@
+<p align="center"><img src="fixme.png" width="96" alt="FixMe icon"></p>
+
+<h1 align="center">FixMe</h1>
+<p align="center">Fix your typing anywhere in Windows with one shortcut, using <b>your own GitHub Copilot</b>.</p>
+
+---
+
+Write something in any app (Teams, Outlook, a browser, Notepad...), then **tap Tab twice quickly**.
+FixMe sends the text to GitHub Copilot and puts the corrected version back in place, usually in about a second.
+
+```
+i realy wnat this tool to works good   ->   I really want this tool to work well
+```
+
+## Features
+
+- **Works in any app:** select text to fix just that part, or select nothing to fix the whole text box.
+- **Three ways to fix:** tap **Tab twice**, press **Ctrl+Alt+F**, or click the floating ✓ button.
+- **Wrong keyboard layout:** typed in Hebrew when you meant English (or the other way round)?
+  `ךםהק` → `love`, `akuo` → `שלום`
+- **Two styles:** *Fix spelling & grammar* (small changes only) or *Fix + rephrase*.
+- **Fast:** FixMe keeps one Copilot connection open, so each fix takes about a second.
+- **Settings in the tray:** account status, model, shortcut, double-Tab, floating button and start with Windows.
+- **Keeps your clipboard:** whatever you had copied is put back after each fix.
+
+## Install
+
+You need **Windows 10/11** and a **GitHub Copilot** subscription.
+
+1. Download the latest `FixMe-x.y.z-win-x64.zip` from the [Releases](../../releases) page and unzip it.
+2. Double-click **`Install.cmd`**. It will:
+   - install FixMe for your user only, in `%LOCALAPPDATA%\Programs\FixMe` (no admin rights needed)
+   - add FixMe to the Start menu and to Windows startup
+   - offer to install the [GitHub Copilot CLI](https://gh.io/copilot-cli) (`winget install GitHub.Copilot`) if you don't have it
+   - ask you to sign in with `copilot login` if you aren't signed in yet
+3. Optional: **Start** → type `FixMe` → right-click → **Pin to taskbar**.
+
+FixMe uses **whichever GitHub account is signed in to the Copilot CLI on your computer**.
+It has no login or server of its own, and each person's fixes count against their own Copilot plan.
+
+## Use
+
+| To... | Do this |
+|---|---|
+| Fix what you just wrote | Tap **Tab Tab** quickly, or press **Ctrl+Alt+F** |
+| Fix only part of the text | Select it first, then do the above |
+| Open settings | Click the FixMe icon in the taskbar's hidden icons (**^**), or open FixMe from the Start menu again |
+| Move or hide the floating button | Drag it, or right-click it → *Hide this button* |
+| Exit | Right-click the tray icon → *Exit FixMe* |
+
+While FixMe is working, the button turns orange. Green means fixed, and red means something went wrong (a message explains what).
+
+**About Tab:** to tell one Tab from two, FixMe holds a single Tab press for about a third of a second.
+Shift+Tab, Ctrl+Tab and Alt+Tab aren't affected. You can turn double-Tab off in Settings.
+
+## Settings
+
+Click the tray icon:
+
+- **GitHub Copilot:** which account is signed in, whether FixMe is connected, and *Sign in / Switch account* and *Reconnect* buttons.
+- **Model:** any model your Copilot plan allows. The default is a fast, small model. If your organization has turned it off, FixMe switches to *Auto* by itself.
+- **Fix shortcut:** click *Change…* and press a new key combination (it must include Ctrl, Alt or Win).
+- Turn double-Tab, the floating button, and starting with Windows on or off.
+
+Settings are saved in `%USERPROFILE%\.fixme.json`.
+
+## Privacy
+
+The text you fix is sent to GitHub Copilot under your own account, just like a Copilot Chat message,
+and follows your organization's Copilot policies. FixMe doesn't store your text anywhere.
+Its log file (`%TEMP%\fixme.log`) records only errors. Copilot runs with all of its tools turned off, so it can't read files or run commands.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| "You're not signed in to GitHub Copilot" | Settings → **Sign in…** (or run `copilot login`), then **Reconnect** |
+| "GitHub Copilot CLI isn't installed" | `winget install GitHub.Copilot`, then `copilot login` |
+| Windows SmartScreen warns about the download | Click **More info → Run anyway** (the app isn't code-signed) |
+| Nothing happens on Tab Tab | Check that the FixMe icon is in the tray. Some apps that run as administrator ignore shortcuts from normal apps |
+| "Ctrl+Alt+F is taken by another app" | Pick a different shortcut in Settings |
+
+## Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\FixMe\install.ps1" -Uninstall
+```
+
+## Build from source
+
+`fixme.pyw` is a single Python file that uses only the standard library, plus Windows APIs called through `ctypes`.
+
+```powershell
+pythonw fixme.pyw          # run from source (needs Python 3 with tkinter)
+.\Install.cmd              # install the source version for your user
+.\build.ps1                # build dist\FixMe-<version>-win-x64.zip (uses PyInstaller in .build\)
+```
+
+The release is built as a folder, not a single exe. Single-file builds unpack Python into `%TEMP%`,
+and Windows Application Control policies on managed PCs often block that.
