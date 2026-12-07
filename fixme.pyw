@@ -792,6 +792,10 @@ class Tray:
         hk = self.app.hotkeys
         styles = list(STYLE_NAMES.items())
         m = user32.CreatePopupMenu()
+        update = self.app.update
+        if update:
+            user32.AppendMenuW(m, 0, 6, (f"Install FixMe {update['version']}…" if CAN_SELF_UPDATE
+                                         else f"Get FixMe {update['version']}…"))
         user32.AppendMenuW(m, 0, 1, "Settings…")
         user32.AppendMenuW(m, 0x800, 0, None)  # separator
         for i, (mode, name) in enumerate(styles):
@@ -809,7 +813,8 @@ class Tray:
         cmd = user32.TrackPopupMenu(m, 0x100 | 0x80 | 0x2 | 0x20, pt.x, pt.y, 0, self.hwnd, None)
         user32.PostMessageW(self.hwnd, 0, 0, 0)
         user32.DestroyMenu(m)
-        ev = ({1: ("settings",), 3: ("toggle_button",), 4: ("toggle_double_tab",), 5: ("exit",)}.get(cmd)
+        ev = ({1: ("settings",), 3: ("toggle_button",), 4: ("toggle_double_tab",), 5: ("exit",),
+               6: ("install_update",)}.get(cmd)
               or (("trigger", styles[cmd - 100][0]) if 100 <= cmd < 100 + len(styles) else None))
         if ev:
             self.app.events.put(ev)
@@ -1194,6 +1199,98 @@ def set_autostart(enabled):
                    creationflags=subprocess.CREATE_NO_WINDOW, timeout=30, check=True)
 
 
+# ------------------------------------------------------------------ updates (GitHub Releases)
+RELEASES_API = "https://api.github.com/repos/eladsolimen/FixMe/releases/latest"
+RELEASES_PAGE = "https://github.com/eladsolimen/FixMe/releases/latest"
+UPDATE_CHECK_EVERY = 24 * 3600
+UPDATE_DIR = os.path.join(tempfile.gettempdir(), "FixMe-update")
+CAN_SELF_UPDATE = getattr(sys, "frozen", False)  # running from source: send people to the releases page
+
+
+def version_tuple(v):
+    """'v1.10.2' -> (1, 10, 2); anything after the numbers (like '-beta') is ignored."""
+    return tuple(int(p) for p in re.match(r"v?([\d.]*)", v.strip()).group(1).split(".") if p)
+
+
+def newer_release(release, current=APP_VERSION):
+    """The update offered by a GitHub release (dict), or None if it isn't newer or has no zip yet."""
+    if not release or release.get("draft") or release.get("prerelease"):
+        return None
+    version = str(release.get("tag_name", "")).lstrip("v")
+    if not version_tuple(version) or version_tuple(version) <= version_tuple(current):
+        return None
+    name = f"FixMe-{version}-win-x64.zip"
+    asset = next((a for a in release.get("assets") or [] if a.get("name") == name), None)
+    if not asset:  # the release build hasn't uploaded it yet
+        return None
+    digest = asset.get("digest") or ""
+    return {"version": version, "url": asset["browser_download_url"], "size": asset.get("size"),
+            "sha256": digest[7:].lower() if digest.startswith("sha256:") else None,
+            "page": release.get("html_url") or RELEASES_PAGE}
+
+
+def _http(url, opener, timeout):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
+                                               "User-Agent": f"FixMe/{APP_VERSION}"})
+    return (opener or urllib.request.urlopen)(req, timeout=timeout)
+
+
+def latest_release(opener=None):
+    with _http(RELEASES_API, opener, 15) as r:
+        return json.load(r)
+
+
+def download_update(update, folder, opener=None, progress=None):
+    """Download the release zip, check it, and unpack it into folder. Returns its install.ps1."""
+    import hashlib
+    import zipfile
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    zip_path, files = os.path.join(folder, "FixMe.zip"), os.path.join(folder, "files")
+    digest, size = hashlib.sha256(), 0
+    with _http(update["url"], opener, 60) as r, open(zip_path, "wb") as f:
+        while chunk := r.read(1 << 16):
+            f.write(chunk)
+            digest.update(chunk)
+            size += len(chunk)
+            if progress:
+                progress(size, update.get("size"))
+    if (update.get("size") and size != update["size"]) or \
+            (update.get("sha256") and digest.hexdigest() != update["sha256"]):
+        raise RuntimeError("the download was damaged - please try again")
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(files)
+    script = os.path.join(files, "install.ps1")
+    if not (os.path.isfile(script) and os.path.isfile(os.path.join(files, "FixMe", "FixMe.exe"))):
+        raise RuntimeError("the download doesn't look like a FixMe release")
+    return script
+
+
+def run_installer(script):
+    """Start the new version's installer on its own: it closes this FixMe, installs, and starts the new one."""
+    subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-Update"],
+                     cwd=os.path.dirname(script), stdin=subprocess.DEVNULL,
+                     creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+
+
+def update_view(update, status, progress=0.0, checked=False):
+    """What the Settings 'Updates' row shows: (color, text, button text, button enabled)."""
+    if status == "downloading":
+        return "AMBER", f"Downloading FixMe {update['version']}…  {int(progress * 100)}%", "Install update", False
+    if status == "installing":
+        return "AMBER", f"Installing FixMe {update['version']} - it will restart by itself", "Install update", False
+    if update:
+        return ("AMBER", f"FixMe {update['version']} is available",
+                "Install update" if CAN_SELF_UPDATE else "Download…", True)
+    if status == "checking":
+        return "GREY", "Checking for updates…", "Check now", False
+    if status == "error":
+        return "RED", "Couldn't check for updates - are you online?", "Check now", True
+    return ("GREEN", "FixMe is up to date", "Check now", True) if checked else \
+        ("GREY", "Not checked yet", "Check now", True)
+
+
 def ask_copilot(text, mode):
     for _ in range(3):
         try:
@@ -1361,6 +1458,10 @@ class SettingsWindow:
         ttk.Checkbutton(w, text="Start FixMe when Windows starts", variable=self.autostart_var,
                         command=self.on_autostart).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
+        self.upd_dot, self.upd_lbl, self.upd_btn = status_row("Check now", self.on_update_button)
+        ttk.Checkbutton(w, text="Check for updates automatically", variable=app.auto_update_on,
+                        command=app._save_cfg).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+        row += 1
 
         foot = ttk.Frame(w)
         foot.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(16, 0))
@@ -1424,7 +1525,23 @@ class SettingsWindow:
         if MODEL in self.model_ids:
             self.model_box.current(self.model_ids.index(MODEL))
         self._sync_default_style()  # the floating button's menu can change it too
+        self._show_update()
         self._after = self.win.after(700, self.refresh)
+
+    def _show_update(self):
+        a = self.app
+        color, text, button, enabled = update_view(a.update, a.update_status, a.update_progress, a.update_checked)
+        self.upd_dot.config(fg=getattr(self, color))
+        self.upd_lbl.config(text=text)
+        self.upd_btn.config(text=button)
+        self.upd_btn.state(["!disabled"] if enabled else ["disabled"])
+
+    def on_update_button(self):
+        if self.app.update:
+            self.app.install_update()
+        else:
+            self.app.check_updates(manual=True)
+        self._show_update()
 
     def sign_in(self):
         try:
@@ -1665,6 +1782,8 @@ class FixMe:
         self._skip_fullscreen = self.skip_fullscreen_on.get()  # plain copy for the keyboard-hook thread
         self.preview_on = tk.BooleanVar(value=self.cfg.get("preview", False))
         self._preview = self.preview_on.get()  # plain copy for the worker thread
+        self.auto_update_on = tk.BooleanVar(value=self.cfg.get("auto_update", True))
+        self.update, self.update_status, self.update_progress, self.update_checked = None, "", 0.0, False
         self.double_tab = DoubleTab(lambda: self.events.put(("trigger", None)), self.double_tab_on.get(),
                                     self._tab_tab_allowed)
         self.menu = tk.Menu(self.root, tearoff=0)
@@ -1687,9 +1806,15 @@ class FixMe:
         self._set_state("warm")
         self._track_foreground()
         self._pump()
+        self.root.after(20000, self._auto_check_updates)
         if first_run:  # show new users where things are
             self._save_cfg()
             self.root.after(800, self.open_settings)
+        elif self.cfg.get("version") != APP_VERSION:
+            updated = "version" in self.cfg and version_tuple(str(self.cfg["version"])) < version_tuple(APP_VERSION)
+            self._save_cfg()
+            if updated:
+                self.root.after(1500, lambda: self.toast(f"FixMe was updated to version {APP_VERSION}", "ok"))
 
     def _warm_up(self):
         for _ in range(3):
@@ -1738,7 +1863,8 @@ class FixMe:
             self.cfg.update(x=self.root.winfo_x(), y=self.root.winfo_y())
         self.cfg.update(mode=self.mode.get(), double_tab=self.double_tab_on.get(),
                         show_button=self.show_button_on.get(), excluded_apps=self.excluded_apps,
-                        skip_fullscreen=self.skip_fullscreen_on.get(), preview=self.preview_on.get())
+                        skip_fullscreen=self.skip_fullscreen_on.get(), preview=self.preview_on.get(),
+                        auto_update=self.auto_update_on.get(), version=APP_VERSION)
         for mode, (mk, vk_key) in LEGACY_HOTKEY_CFG.items():  # older FixMe versions read these
             self.cfg[mk], self.cfg[vk_key] = self.hotkeys[mode]
         self.cfg["hotkeys"] = {m: list(hk) for m, hk in self.hotkeys.items()}
@@ -1762,6 +1888,69 @@ class FixMe:
     def _toggle_preview(self):
         self._preview = self.preview_on.get()
         self._save_cfg()
+
+    # ---- updates
+    def _auto_check_updates(self):
+        if self.update_status not in ("downloading", "installing"):
+            shutil.rmtree(UPDATE_DIR, ignore_errors=True)  # left over from the last update
+        if self.auto_update_on.get():
+            self.check_updates()
+        self.root.after(UPDATE_CHECK_EVERY * 1000, self._auto_check_updates)
+
+    def check_updates(self, manual=False):
+        if self.update_status in ("checking", "downloading", "installing"):
+            return
+        self.update_status = "checking"
+
+        def work():
+            try:
+                self.events.put(("update", newer_release(latest_release()), None, manual))
+            except Exception as e:  # noqa: BLE001 - offline, rate limited, GitHub down...
+                self.events.put(("update", None, e, manual))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update(self, update, error, manual):
+        if self.update_status in ("downloading", "installing"):
+            return
+        if error:
+            print(f"update check failed: {error}")
+            self.update_status = "error"
+            if manual:
+                self.toast("Couldn't check for updates - are you online?", "err")
+            return
+        self.update_status, self.update_checked = "", True
+        old, self.update = self.update, update
+        if (update or None) != (old or None):
+            self._build_menu()
+        if update and self.cfg.get("update_notified") != update["version"]:
+            self.cfg["update_notified"] = update["version"]  # tell people once per version, not every day
+            self._save_cfg()
+            if not manual:
+                self.toast(f"FixMe {update['version']} is available - install it from Settings or the tray menu")
+        elif manual and not update:
+            self.toast(f"You have the latest version ({APP_VERSION})", "ok")
+
+    def install_update(self):
+        update = self.update
+        if not update or self.update_status in ("downloading", "installing"):
+            return
+        if not CAN_SELF_UPDATE:  # running from source: let people get the new code themselves
+            os.startfile(update["page"])
+            return
+        self.update_status, self.update_progress = "downloading", 0.0
+
+        def progress(done, total):
+            self.update_progress = done / total if total else 0.0
+
+        def work():
+            try:
+                script = download_update(update, UPDATE_DIR, progress=progress)
+                run_installer(script)
+                self.events.put(("update_started",))
+            except Exception as e:  # noqa: BLE001
+                print(f"update failed: {e}")
+                self.events.put(("update_failed", str(e)))
+        threading.Thread(target=work, daemon=True).start()
 
     def _toggle_skip_fullscreen(self):
         self._skip_fullscreen = self.skip_fullscreen_on.get()
@@ -1805,6 +1994,9 @@ class FixMe:
                           command=lambda s=mode: self.trigger(s))
             sm.add_radiobutton(label=name, variable=self.mode, value=mode, command=self._save_cfg)
         m.add_separator()
+        if self.update:
+            m.add_command(label=f"Install FixMe {self.update['version']}…" if CAN_SELF_UPDATE
+                          else f"Get FixMe {self.update['version']}…", command=self.install_update)
         m.add_command(label="Settings…", command=self.open_settings)
         m.add_checkbutton(label="Double-Tab to fix", variable=self.double_tab_on, command=self._toggle_double_tab)
         m.add_checkbutton(label="Show changes first", variable=self.preview_on, command=self._toggle_preview)
@@ -1898,6 +2090,17 @@ class FixMe:
                     self._on_hotkey(*ev[1:])
                 elif ev[0] == "preview":
                     self._show_preview(*ev[1:])
+                elif ev[0] == "update":
+                    self._on_update(*ev[1:])
+                elif ev[0] == "install_update":
+                    self.install_update()
+                elif ev[0] == "update_started":  # the installer closes us, then starts the new version
+                    self.update_status = "installing"
+                    self.toast(f"Installing FixMe {self.update['version']} - it will restart in a moment", "ok")
+                    self.root.after(1500, self.quit)
+                elif ev[0] == "update_failed":
+                    self.update_status = ""
+                    self.toast(f"The update didn't work: {ev[1]}", "err")
                 elif ev[0] == "model_auto":  # the chosen model isn't enabled: remember the fallback
                     self.cfg["model"] = "auto"
                     self._save_cfg()

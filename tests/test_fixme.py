@@ -2,6 +2,8 @@
 
 import importlib.machinery
 import importlib.util
+import hashlib
+import io
 import json
 import os
 import queue
@@ -10,6 +12,7 @@ import tempfile
 import threading
 import types
 import unittest
+import zipfile
 from unittest import mock
 
 _PATH = os.path.join(os.path.dirname(__file__), os.pardir, "fixme.pyw")
@@ -414,6 +417,98 @@ class ExcludedAppsTests(unittest.TestCase):
         self.assertTrue(fixme.covers_monitor(mon, mon, popup))  # a game
         self.assertFalse(fixme.covers_monitor((-8, -8, 1928, 1088), mon, caption))  # maximized, hidden taskbar
         self.assertFalse(fixme.covers_monitor((0, 0, 1920, 1040), mon, popup))  # doesn't cover the taskbar
+
+
+def _release(tag, files=("FixMe-{v}-win-x64.zip",), **extra):
+    v = tag.lstrip("v")
+    assets = [{"name": f.format(v=v), "size": 3, "digest": "sha256:ABC",
+               "browser_download_url": f"https://example.test/{f.format(v=v)}"} for f in files]
+    return {"tag_name": tag, "assets": assets, "html_url": f"https://example.test/{tag}", **extra}
+
+
+class _Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+def _zip(names):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for name in names:
+            z.writestr(name, "x")
+    return buf.getvalue()
+
+
+class UpdateTests(unittest.TestCase):
+    def test_versions_compare_as_numbers(self):
+        self.assertGreater(fixme.version_tuple("1.10.0"), fixme.version_tuple("v1.9.9"))
+        self.assertEqual(fixme.version_tuple("v1.3.0-beta"), (1, 3, 0))
+
+    def test_newer_release_with_its_zip_is_offered(self):
+        up = fixme.newer_release(_release("v1.3.0"), current="1.2.0")
+        self.assertEqual((up["version"], up["url"], up["sha256"]),
+                         ("1.3.0", "https://example.test/FixMe-1.3.0-win-x64.zip", "abc"))
+
+    def test_nothing_offered_unless_newer_finished_and_stable(self):
+        for release in (_release("v1.2.0"), _release("v1.1.0"), _release("v1.3.0", files=("notes.txt",)),
+                        _release("v1.3.0", prerelease=True), _release("v1.3.0", draft=True), {}):
+            self.assertIsNone(fixme.newer_release(release, current="1.2.0"), release)
+
+    def _download(self, data, **update):
+        update = {"version": "1.3.0", "url": "https://example.test/z", "size": len(data), **update}
+        folder = tempfile.mkdtemp()
+        self.addCleanup(fixme.shutil.rmtree, folder, True)
+        return folder, fixme.download_update(update, os.path.join(folder, "up"),
+                                             opener=lambda req, timeout: _Response(data))
+
+    def test_download_unpacks_the_release_and_returns_its_installer(self):
+        data = _zip(["install.ps1", "FixMe/FixMe.exe"])
+        folder, script = self._download(data, sha256=hashlib.sha256(data).hexdigest())
+        self.assertEqual(script, os.path.join(folder, "up", "files", "install.ps1"))
+        self.assertTrue(os.path.isfile(os.path.join(folder, "up", "files", "FixMe", "FixMe.exe")))
+
+    def test_damaged_or_wrong_downloads_are_refused(self):
+        good = _zip(["install.ps1", "FixMe/FixMe.exe"])
+        with self.assertRaisesRegex(RuntimeError, "damaged"):
+            self._download(good, sha256="0" * 64)
+        with self.assertRaisesRegex(RuntimeError, "damaged"):
+            self._download(good, size=len(good) + 1)
+        with self.assertRaisesRegex(RuntimeError, "doesn't look like"):
+            self._download(_zip(["install.ps1"]))
+
+    def _app(self):
+        app = types.SimpleNamespace(update=None, update_status="checking", update_checked=False, cfg={},
+                                    toasts=[], menus=0)
+        app.toast = lambda text, kind="info": app.toasts.append((text, kind))
+        app._build_menu = lambda: setattr(app, "menus", app.menus + 1)
+        app._save_cfg = lambda: None
+        return app
+
+    def test_new_version_is_announced_once(self):
+        app, up = self._app(), fixme.newer_release(_release("v9.0.0"))
+        fixme.FixMe._on_update(app, up, None, False)
+        fixme.FixMe._on_update(app, up, None, False)
+        self.assertEqual((app.update, app.menus, len(app.toasts)), (up, 1, 1))
+        self.assertIn("9.0.0", app.toasts[0][0])
+
+    def test_offline_check_is_quiet_unless_asked(self):
+        app = self._app()
+        with mock.patch("builtins.print"):
+            fixme.FixMe._on_update(app, None, OSError("offline"), False)
+            self.assertEqual((app.update_status, app.toasts), ("error", []))
+            fixme.FixMe._on_update(app, None, OSError("offline"), True)
+        self.assertEqual(app.toasts[0][1], "err")
+
+    def test_settings_row_reflects_the_update_state(self):
+        up = {"version": "1.3.0"}
+        self.assertEqual(fixme.update_view(None, "", checked=True)[1], "FixMe is up to date")
+        self.assertFalse(fixme.update_view(None, "checking")[3])
+        self.assertTrue(fixme.update_view(up, "")[3])
+        self.assertIn("40%", fixme.update_view(up, "downloading", 0.4)[1])
+        self.assertFalse(fixme.update_view(up, "installing")[3])
 
 
 if __name__ == "__main__":

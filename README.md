@@ -31,6 +31,8 @@ i realy wnat this tool to works good   ->   I really want this tool to work well
 - **Keeps your clipboard:** whatever you had copied (text, images, files, formatted text) is put back after each fix.
 - **Stays out of the way:** FixMe is off in terminals and code editors (where Ctrl+A / Ctrl+C mean something else),
   and Tab Tab is off in full-screen apps and games. Both are editable in Settings.
+- **Updates in one click:** FixMe checks GitHub Releases once a day and tells you when a new version is out.
+  Click *Install update* in Settings (or in the tray menu) and it downloads, installs and restarts itself.
 
 ## Install
 
@@ -84,6 +86,10 @@ Click the tray icon:
 - **Turned off in:** click *Edit list…* to choose the apps FixMe stays out of (one program per line, e.g. `Code.exe`).
   The list starts with common terminals and code editors; *Add …* adds the app you were last using.
   The switch under Tab Tab keeps it off in full-screen apps and games.
+- **Updates:** shows whether you have the latest version. *Check now* asks GitHub straight away, and *Install update*
+  downloads the new release, checks it isn't damaged, closes FixMe, installs the new version over the old one
+  (your settings are kept) and starts it again. Turn off *Check for updates automatically* to only check when you ask.
+  When FixMe runs from source, the button opens the release page instead.
 
 Settings are saved in `%USERPROFILE%\.fixme.json`.
 
@@ -94,6 +100,7 @@ and follows your organization's Copilot policies. FixMe doesn't keep your text: 
 (`%LOCALAPPDATA%\FixMe\copilot`), so fixes don't show up in your Copilot session history, and it deletes the
 session files Copilot writes there as soon as a session ends and whenever FixMe starts or exits. Session sync to your GitHub account is off.
 Its log file (`%TEMP%\fixme.log`) records only errors. Copilot runs with all of its tools turned off, so it can't read files or run commands.
+The update check only asks `api.github.com` for the latest FixMe release. It sends nothing about you or your text.
 
 ## Troubleshooting
 
@@ -104,6 +111,7 @@ Its log file (`%TEMP%\fixme.log`) records only errors. Copilot runs with all of 
 | Windows SmartScreen warns about the download | Click **More info → Run anyway** (the app isn't code-signed) |
 | Nothing happens on Tab Tab | Check that the FixMe icon is in the tray. Some apps that run as administrator ignore shortcuts from normal apps |
 | "Ctrl+Alt+F is taken by another app" | Pick a different shortcut in Settings |
+| An update didn't finish | Open FixMe from the Start menu. The installer's log is in `%TEMP%\fixme-update.log`, or download the zip from [Releases](../../releases) and run `Install.cmd` |
 
 ## Uninstall
 

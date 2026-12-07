@@ -9,20 +9,31 @@
 
     Works from the release zip (uses FixMe\FixMe.exe, no Python needed) or from a
     source checkout (uses fixme.pyw with your installed Python).
+
+    -Update is used by FixMe's "Install update" button: no questions, waits for FixMe
+    to close, and writes a log to %TEMP%\fixme-update.log.
 #>
-param([switch]$Uninstall, [switch]$NoLaunch)
+param([switch]$Uninstall, [switch]$NoLaunch, [switch]$Update)
 
 $ErrorActionPreference = 'Stop'
 $AppDir   = Join-Path $env:LOCALAPPDATA 'Programs\FixMe'
 $MenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'FixMe.lnk'
 $BootLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'FixMe.lnk'
+if ($Update) { Start-Transcript (Join-Path $env:TEMP 'fixme-update.log') -Force | Out-Null }
 
 function Say($text, $color = 'Gray') { Write-Host $text -ForegroundColor $color }
 
-function Stop-FixMe {
+function Get-FixMe {
     Get-CimInstance Win32_Process | Where-Object {
         $_.Name -eq 'FixMe.exe' -or ($_.Name -like 'python*.exe' -and $_.CommandLine -like '*fixme.pyw*')
-    } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+function Stop-FixMe {
+    if ($Update) {  # FixMe closes itself after starting the update: give it time to clean up
+        for ($i = 0; $i -lt 40 -and (Get-FixMe); $i++) { Start-Sleep -Milliseconds 250 }
+    }
+    Get-FixMe | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Milliseconds 700
 }
 
@@ -102,7 +113,9 @@ Say '  Added FixMe to the Start menu and to Windows startup'
 
 # ------------------------------------------------------------------ GitHub Copilot CLI
 $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-if (-not (Get-Command copilot -ErrorAction SilentlyContinue)) {
+if ($Update) {
+    # nothing to ask: FixMe was already set up, and it handles sign-in itself
+} elseif (-not (Get-Command copilot -ErrorAction SilentlyContinue)) {
     Say "`nFixMe uses the GitHub Copilot CLI, which isn't installed yet." Yellow
     if (Get-Command winget -ErrorAction SilentlyContinue) {
         $answer = Read-Host 'Install it now with winget? [Y/n]'
@@ -116,7 +129,7 @@ if (-not (Get-Command copilot -ErrorAction SilentlyContinue)) {
     }
 }
 
-if (Get-Command copilot -ErrorAction SilentlyContinue) {
+if (-not $Update -and (Get-Command copilot -ErrorAction SilentlyContinue)) {
     $login = Get-CopilotLogin
     if ($login) {
         Say "  GitHub Copilot: signed in as $login" Green
@@ -134,6 +147,7 @@ if (-not $NoLaunch) {
     Start-Process explorer.exe -ArgumentList "`"$MenuLink`""
     Say "`nFixMe is running. Look for its icon in the taskbar's hidden icons (^) - click it for settings." Green
 }
+if ($Update) { Stop-Transcript | Out-Null; return }
 Say @'
 
 How to use: write some text, then tap Tab twice quickly or click the floating button.
