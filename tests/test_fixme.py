@@ -1,0 +1,176 @@
+"""Tests for fixme.pyw. Run from the repo root:  python -m unittest discover tests"""
+
+import importlib.machinery
+import importlib.util
+import os
+import queue
+import types
+import unittest
+from unittest import mock
+
+_PATH = os.path.join(os.path.dirname(__file__), os.pardir, "fixme.pyw")
+_loader = importlib.machinery.SourceFileLoader("fixme", _PATH)
+_spec = importlib.util.spec_from_loader("fixme", _loader)
+fixme = importlib.util.module_from_spec(_spec)
+_loader.exec_module(fixme)
+
+
+class LayoutHintsTests(unittest.TestCase):
+    def test_hebrew_gibberish_is_retyped_as_english(self):
+        self.assertEqual(fixme.layout_hints("ךםהק"), [("ךםהק", "love")])
+
+    def test_latin_gibberish_is_retyped_as_hebrew(self):
+        self.assertEqual(fixme.layout_hints("akuo"), [("akuo", "שלום")])
+
+    def test_normal_english_sentence_gets_no_hints(self):
+        self.assertEqual(fixme.layout_hints("i realy wnat this tool"), [])
+
+    def test_latin_words_are_suspect_in_mixed_text(self):
+        hints = dict(fixme.layout_hints("שלום akuo"))
+        self.assertEqual(hints["akuo"], "שלום")
+        self.assertIn("שלום", hints)
+
+
+class BuildPromptTests(unittest.TestCase):
+    def test_text_is_wrapped_last(self):
+        prompt = fixme.build_prompt("this is helo wrold", "fix")
+        self.assertTrue(prompt.startswith(fixme.PROMPTS["fix"]))
+        self.assertTrue(prompt.endswith("<text>\nthis is helo wrold\n</text>"))
+        self.assertNotIn("<retyped>", prompt)
+
+    def test_layout_hints_include_whole_retyped_text(self):
+        prompt = fixme.build_prompt("ךםהק טםו", "polish")
+        self.assertIn("ךםהק -> love", prompt)
+        self.assertIn("(whole text re-typed: love you)", prompt)
+
+
+class CleanOutputTests(unittest.TestCase):
+    def test_strips_code_fence_and_text_tags(self):
+        self.assertEqual(fixme.clean_output("```\nHello.\n```", "helo"), "Hello.")
+        self.assertEqual(fixme.clean_output("<text>\nHello.\n</text>", "helo"), "Hello.")
+
+    def test_strips_added_quotes_but_keeps_original_ones(self):
+        self.assertEqual(fixme.clean_output('"Hello."', "helo"), "Hello.")
+        self.assertEqual(fixme.clean_output("\u201cHello.\u201d", "helo"), "Hello.")
+        self.assertEqual(fixme.clean_output('"Hello."', '"helo"'), '"Hello."')
+
+    def test_keeps_surrounding_whitespace_and_crlf(self):
+        self.assertEqual(fixme.clean_output("A.\nB.", "  a\r\nb \r\n"), "  A.\r\nB. \r\n")
+
+
+class ErrorHandlingTests(unittest.TestCase):
+    def test_friendly_error(self):
+        self.assertIn("copilot login", fixme.friendly_error("Error: not logged in"))
+        self.assertIn("winget install", fixme.friendly_error("'copilot' not found on PATH"))
+        self.assertEqual(fixme.friendly_error("something else"), "something else")
+
+    def test_model_unavailable_switches_to_auto_once(self):
+        with mock.patch.object(fixme, "MODEL", "some-model"):
+            self.assertFalse(fixme.model_unavailable("network error"))
+            self.assertEqual(fixme.MODEL, "some-model")
+            self.assertTrue(fixme.model_unavailable("Model some-model is not available"))
+            self.assertEqual(fixme.MODEL, "auto")
+            self.assertFalse(fixme.model_unavailable("Model auto is not available"))
+
+
+class FakeDesktop:
+    """Stands in for the focused text box, the clipboard and the keyboard."""
+
+    def __init__(self, field_text, selection=""):
+        self.field, self.selection, self.clip = field_text, selection, "user's clipboard"
+        self.window, self.keys = 100, []
+
+    def tap(self, *vks):
+        self.keys.append(vks)
+        if vks == (fixme.VK_CONTROL, ord("A")):
+            self.selection = self.field
+        elif vks == (fixme.VK_CONTROL, ord("V")):
+            self.field, self.selection = self.clip, ""
+
+    def copy_and_wait(self):
+        if self.selection:
+            self.clip = self.selection
+            return True
+        return False
+
+    def collapse_selection(self):
+        self.keys.append("collapse")
+        self.selection = ""
+
+    def clipboard_set(self, text):
+        self.clip = text
+
+    def run(self, ask_copilot, switch_window=False):
+        user32 = mock.Mock()
+        user32.GetForegroundWindow.side_effect = lambda: self.window
+
+        def ask(text, mode):
+            if switch_window:
+                self.window = 200
+            return ask_copilot(text, mode)
+
+        app = types.SimpleNamespace(events=queue.Queue(), last_external=None, busy=True)
+        with mock.patch.multiple(
+                fixme, user32=user32, window_pid=lambda h: 1, wait_modifiers_released=lambda: None,
+                tap=self.tap, copy_and_wait=self.copy_and_wait, collapse_selection=self.collapse_selection,
+                clipboard_get=lambda: self.clip, clipboard_set=self.clipboard_set, ask_copilot=ask):
+            fixme.FixMe._work(app, "fix")
+        events = []
+        while not app.events.empty():
+            events.append(app.events.get())
+        return events
+
+
+def fail_copilot(text, mode):
+    raise RuntimeError("Copilot error")
+
+
+class SelectionAfterFixTests(unittest.TestCase):
+    """When FixMe selects the whole field itself, it must not leave it selected without pasting."""
+
+    def test_text_too_long_is_deselected(self):
+        desk = FakeDesktop("x" * (fixme.MAX_CHARS + 1))
+        events = desk.run(fail_copilot)
+        self.assertEqual(desk.selection, "")
+        self.assertTrue(any("characters" in e[1] for e in events if e[0] == "toast"))
+        self.assertEqual(desk.clip, "user's clipboard")
+
+    def test_copilot_error_after_select_all_is_deselected(self):
+        desk = FakeDesktop("helo")
+        desk.run(fail_copilot)
+        self.assertEqual(desk.selection, "")
+        self.assertEqual(desk.field, "helo")
+
+    def test_already_correct_text_is_deselected(self):
+        desk = FakeDesktop("Hello.")
+        desk.run(lambda text, mode: text)
+        self.assertEqual(desk.selection, "")
+
+    def test_successful_fix_pastes_without_extra_keys(self):
+        desk = FakeDesktop("helo")
+        desk.run(lambda text, mode: "Hello.")
+        self.assertEqual(desk.field, "Hello.")
+        self.assertNotIn("collapse", desk.keys)
+        self.assertEqual(desk.clip, "user's clipboard")
+
+    def test_users_own_selection_is_left_alone(self):
+        desk = FakeDesktop("helo world", selection="helo")
+        desk.run(fail_copilot)
+        self.assertEqual(desk.selection, "helo")
+        self.assertNotIn("collapse", desk.keys)
+
+    def test_no_keys_sent_after_user_switches_windows(self):
+        desk = FakeDesktop("helo")
+        desk.run(lambda text, mode: "Hello.", switch_window=True)
+        self.assertNotIn("collapse", desk.keys)
+        self.assertEqual(desk.clip, "Hello.")
+
+    def test_no_keys_sent_after_a_slow_failure(self):
+        desk = FakeDesktop("helo")
+        with mock.patch.object(fixme, "DESELECT_WITHIN", 0):
+            desk.run(fail_copilot)
+        self.assertNotIn("collapse", desk.keys)
+
+
+if __name__ == "__main__":
+    unittest.main()

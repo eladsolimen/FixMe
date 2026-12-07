@@ -99,6 +99,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\FixMe\insta
 
 ```powershell
 pythonw fixme.pyw          # run from source (needs Python 3 with tkinter)
+python -m unittest discover tests   # run the tests
 .\Install.cmd              # install the source version for your user
 .\build.ps1                # build dist\FixMe-<version>-win-x64.zip (uses PyInstaller in .build\)
 ```

@@ -45,6 +45,7 @@ HOTKEY_IDS = {"polish": 1, "fix": 2}
 HOTKEY_CFG = {"polish": ("hotkey_mods", "hotkey_vk"), "fix": ("fix_hotkey_mods", "fix_hotkey_vk")}
 DOUBLE_TAB_WINDOW = 0.35  # seconds between two Tab presses to count as "fix"
 MAX_CHARS = 6000  # safety net when nothing is selected and Ctrl+A grabs a whole document
+DESELECT_WITHIN = 15  # seconds; after this the user has likely moved on, so leave their caret alone
 TIMEOUT_SEC = 90
 
 PROMPTS = {
@@ -194,6 +195,8 @@ CF_UNICODETEXT = 13
 GMEM_MOVEABLE = 0x0002
 KEYUP = 0x0002
 VK_TAB = 0x09
+VK_RIGHT = 0x27
+KEYEVENTF_EXTENDEDKEY = 0x0001
 VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN = 0x11, 0x10, 0x12, 0x5B, 0x5C
 LLKHF_EXTENDED, LLKHF_INJECTED = 0x01, 0x10
 CF_EXCLUDE_HISTORY = user32.RegisterClipboardFormatW("ExcludeClipboardContentFromMonitorProcessing")
@@ -252,6 +255,12 @@ def tap(*vks):
         user32.keybd_event(vk, 0, 0, 0)
     for vk in reversed(vks):
         user32.keybd_event(vk, 0, KEYUP, 0)
+
+
+def collapse_selection():
+    """Press Right to deselect, so the next key typed can't replace the selected text."""
+    user32.keybd_event(VK_RIGHT, 0, KEYEVENTF_EXTENDEDKEY, 0)
+    user32.keybd_event(VK_RIGHT, 0, KEYEVENTF_EXTENDEDKEY | KEYUP, 0)
 
 
 def wait_modifiers_released(timeout=2.0):
@@ -1357,7 +1366,7 @@ class FixMe:
         threading.Thread(target=self._work, args=(mode or self.mode.get(),), daemon=True).start()
 
     def _work(self, mode):
-        state, orig_clip = "err", None
+        state, orig_clip, target, selected_all_at = "err", None, None, None
         try:
             target = user32.GetForegroundWindow()
             if not target or window_pid(target) == os.getpid():
@@ -1377,6 +1386,8 @@ class FixMe:
                 tap(VK_CONTROL, ord("A"))  # nothing selected -> fix the whole field
                 time.sleep(0.05)
                 text = clipboard_get() if copy_and_wait() else None
+                if text and text.strip():
+                    selected_all_at = time.time()
             if not text or not text.strip():
                 raise RuntimeError("No text found - select some text first")
             if len(text) > MAX_CHARS:
@@ -1398,6 +1409,7 @@ class FixMe:
             clipboard_set(fixed)
             wait_modifiers_released()
             tap(VK_CONTROL, ord("V"))
+            selected_all_at = None  # the paste replaced the selection
             time.sleep(0.4)  # let the app read the clipboard before restoring it
             state = "ok"
         except subprocess.TimeoutExpired:
@@ -1405,6 +1417,12 @@ class FixMe:
         except Exception as e:  # noqa: BLE001
             self.events.put(("toast", friendly_error(e), "err"))
         finally:
+            # we selected the whole field ourselves but didn't paste over it: don't leave it
+            # selected, or the next key the user types would replace everything
+            if (selected_all_at is not None and time.time() - selected_all_at < DESELECT_WITHIN
+                    and user32.GetForegroundWindow() == target):
+                wait_modifiers_released()
+                collapse_selection()
             if orig_clip is not None:
                 clipboard_set(orig_clip)
             self.busy = False
