@@ -124,3 +124,7 @@ python -m unittest discover tests   # run the tests
 
 The release is built as a folder, not a single exe. Single-file builds unpack Python into `%TEMP%`,
 and Windows Application Control policies on managed PCs often block that.
+
+GitHub Actions runs the tests on every push and pull request. To publish a release, set `APP_VERSION`
+in `fixme.pyw`, commit, and push a matching tag (for example `git tag v1.3.0; git push origin v1.3.0`).
+The workflow builds the zip and attaches it to the GitHub release for that tag.
