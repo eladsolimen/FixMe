@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import os
 import queue
+import struct
 import types
 import unittest
 from unittest import mock
@@ -73,6 +74,52 @@ class ErrorHandlingTests(unittest.TestCase):
             self.assertFalse(fixme.model_unavailable("Model auto is not available"))
 
 
+class ClipboardSnapshotTests(unittest.TestCase):
+    """Uses the real Windows clipboard; whatever was on it is put back afterwards."""
+
+    def setUp(self):
+        self.saved = fixme.clipboard_snapshot()
+        if self.saved is None:
+            self.skipTest("clipboard not available")
+
+    def tearDown(self):
+        fixme.clipboard_restore(self.saved)
+
+    def put(self, items):
+        self.assertTrue(fixme._open_clipboard())
+        try:
+            fixme.user32.EmptyClipboard()
+            for fmt, blob in items.items():
+                fixme.user32.SetClipboardData(fmt, fixme._alloc(blob))
+        finally:
+            fixme.user32.CloseClipboard()
+
+    def test_non_text_formats_survive_a_round_trip(self):
+        html = fixme.user32.RegisterClipboardFormatW("HTML Format")
+        dib = 8  # CF_DIB: what an image copied from Paint or a browser carries
+        # 2x2 32-bit BITMAPINFOHEADER + pixels
+        image = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 32, 0, 16, 0, 0, 0, 0) + bytes(range(16))
+        self.put({html: b"<b>bold</b>\0", dib: image})
+        snap = fixme.clipboard_snapshot()
+        fixme.clipboard_set("temporary text")
+        self.assertTrue(fixme.clipboard_restore(snap))
+        after = fixme.clipboard_snapshot()
+        self.assertEqual(after[html][:12], b"<b>bold</b>\0")
+        self.assertEqual(after[dib][:len(image)], image)
+        self.assertIsNone(fixme.clipboard_get())
+
+    def test_windows_conversions_are_not_saved(self):
+        self.put({13: "hi\0".encode("utf-16-le")})  # CF_UNICODETEXT; Windows offers CF_TEXT/OEMTEXT too
+        self.assertEqual([f for f in fixme.clipboard_snapshot() if f in (1, 7, 13)], [13])
+
+    def test_empty_clipboard_stays_empty(self):
+        self.put({})
+        snap = fixme.clipboard_snapshot()
+        fixme.clipboard_set("temporary text")
+        fixme.clipboard_restore(snap)
+        self.assertIsNone(fixme.clipboard_get())
+
+
 class FakeDesktop:
     """Stands in for the focused text box, the clipboard and the keyboard."""
 
@@ -100,6 +147,12 @@ class FakeDesktop:
     def clipboard_set(self, text):
         self.clip = text
 
+    def clipboard_snapshot(self):
+        return {"snapshot": self.clip}
+
+    def clipboard_restore(self, snap):
+        self.clip = snap["snapshot"]
+
     def run(self, ask_copilot, switch_window=False):
         user32 = mock.Mock()
         user32.GetForegroundWindow.side_effect = lambda: self.window
@@ -113,7 +166,8 @@ class FakeDesktop:
         with mock.patch.multiple(
                 fixme, user32=user32, window_pid=lambda h: 1, wait_modifiers_released=lambda: None,
                 tap=self.tap, copy_and_wait=self.copy_and_wait, collapse_selection=self.collapse_selection,
-                clipboard_get=lambda: self.clip, clipboard_set=self.clipboard_set, ask_copilot=ask):
+                clipboard_get=lambda: self.clip, clipboard_set=self.clipboard_set, ask_copilot=ask,
+                clipboard_snapshot=self.clipboard_snapshot, clipboard_restore=self.clipboard_restore):
             fixme.FixMe._work(app, "fix")
         events = []
         while not app.events.empty():

@@ -105,6 +105,10 @@ kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
 kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalLock.restype = ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+kernel32.GlobalSize.restype = ctypes.c_size_t
+user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+user32.EnumClipboardFormats.restype = wintypes.UINT
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 
@@ -244,6 +248,62 @@ def clipboard_set(text):
         if text is not None:
             user32.SetClipboardData(CF_UNICODETEXT, _alloc((text + "\0").encode("utf-16-le")))
             # keep our temporary clipboard juggling out of Win+V history
+            user32.SetClipboardData(CF_EXCLUDE_HISTORY, _alloc(b"\0\0\0\0"))
+        return True
+    finally:
+        user32.CloseClipboard()
+
+
+# formats whose data is a GDI handle or app-owned, not global memory we can copy
+_HANDLE_FORMATS = {2, 3, 9, 14, 0x80, 0x82, 0x83, 0x8E}  # BITMAP, METAFILEPICT, PALETTE, ENHMETAFILE, OWNERDISPLAY, DSP*
+MAX_CLIPBOARD_SNAPSHOT = 64 * 1024 * 1024
+# OLE's own bookkeeping, pointing into the app that copied; putting it back confuses readers
+_OLE_FORMATS = {user32.RegisterClipboardFormatW(n) for n in ("DataObject", "Ole Private Data")}
+# Windows converts between the formats in each group by itself. Keep only the one the app put there
+# (listed first) so Windows converts again on restore, instead of freezing its earlier conversions.
+_SYNTHESIZED_GROUPS = ({13, 1, 7}, {8, 17})  # UNICODETEXT/TEXT/OEMTEXT, DIB/DIBV5
+
+
+def _is_memory_format(fmt):
+    return (fmt not in _HANDLE_FORMATS and fmt not in _OLE_FORMATS
+            and not 0x200 <= fmt <= 0x3FF)  # PRIVATE and GDIOBJ ranges
+
+
+def clipboard_snapshot():
+    """Everything on the clipboard as {format: bytes} (text, HTML, RTF, images, copied files...),
+    so it can be put back after a fix. None if the clipboard couldn't be opened."""
+    if not _open_clipboard():
+        return None
+    try:
+        data, total, fmt = {}, 0, user32.EnumClipboardFormats(0)
+        while fmt:
+            h = user32.GetClipboardData(fmt) if _is_memory_format(fmt) else None
+            size = kernel32.GlobalSize(h) if h else 0
+            if size and total + size <= MAX_CLIPBOARD_SNAPSHOT:
+                p = kernel32.GlobalLock(h)
+                if p:
+                    try:
+                        data[fmt] = ctypes.string_at(p, size)
+                        total += size
+                    finally:
+                        kernel32.GlobalUnlock(h)
+            fmt = user32.EnumClipboardFormats(fmt)
+        for group in _SYNTHESIZED_GROUPS:
+            for extra in [f for f in data if f in group][1:]:
+                del data[extra]
+        return data
+    finally:
+        user32.CloseClipboard()
+
+
+def clipboard_restore(snapshot):
+    if snapshot is None or not _open_clipboard():
+        return False
+    try:
+        user32.EmptyClipboard()
+        for fmt, blob in snapshot.items():
+            user32.SetClipboardData(fmt, _alloc(blob))
+        if snapshot and CF_EXCLUDE_HISTORY not in snapshot:  # it's already in Win+V history once
             user32.SetClipboardData(CF_EXCLUDE_HISTORY, _alloc(b"\0\0\0\0"))
         return True
     finally:
@@ -1378,7 +1438,7 @@ class FixMe:
                 raise RuntimeError("Click into the text you want to fix first")
 
             wait_modifiers_released()
-            orig_clip = clipboard_get()
+            orig_clip = clipboard_snapshot()
             clipboard_set(None)
 
             text = clipboard_get() if copy_and_wait() else None
@@ -1424,7 +1484,7 @@ class FixMe:
                 wait_modifiers_released()
                 collapse_selection()
             if orig_clip is not None:
-                clipboard_set(orig_clip)
+                clipboard_restore(orig_clip)
             self.busy = False
             self.events.put(("state", state))
 

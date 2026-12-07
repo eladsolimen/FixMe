@@ -24,7 +24,7 @@ i realy wnat this tool to works good   ->   I really want this tool to work well
   *Fix spelling & grammar* (fixes mistakes only and keeps your wording).
 - **Fast:** FixMe keeps one Copilot connection open, so each fix takes about a second.
 - **Settings in the tray:** account status, model, shortcut, double-Tab, floating button and start with Windows.
-- **Keeps your clipboard:** whatever you had copied is put back after each fix.
+- **Keeps your clipboard:** whatever you had copied (text, images, files, formatted text) is put back after each fix.
 
 ## Install
 
