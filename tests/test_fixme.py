@@ -46,6 +46,47 @@ class BuildPromptTests(unittest.TestCase):
         self.assertIn("ךםהק -> love", prompt)
         self.assertIn("(whole text re-typed: love you)", prompt)
 
+    def test_translate_style_is_not_told_to_keep_the_language(self):
+        self.assertIn("NEVER translate", fixme.build_prompt("ךםהק טםו", "fix"))
+        self.assertNotIn("NEVER translate", fixme.build_prompt("ךםהק טםו", "english"))
+
+
+class CustomStylesTests(unittest.TestCase):
+    def tearDown(self):
+        fixme.set_custom_styles([])
+
+    def test_parse_skips_bad_and_duplicate_lines(self):
+        styles = fixme.parse_custom_styles(
+            "Hebrew: translate it into Hebrew\n\nno colon here\n: no name\nEmpty:\n"
+            "hebrew: a duplicate name\nTime: keep 10:30 as is\n")
+        self.assertEqual(styles, [("Hebrew", "translate it into Hebrew"), ("Time", "keep 10:30 as is")])
+
+    def test_custom_style_gets_a_prompt_and_built_ins_stay_first(self):
+        fixme.set_custom_styles([("Pirate", "make it sound like a pirate.")])
+        self.assertEqual(list(fixme.STYLE_NAMES)[:len(fixme.BUILTIN_STYLES)], list(fixme.BUILTIN_STYLES))
+        self.assertEqual(fixme.STYLE_NAMES["custom:Pirate"], "Pirate")
+        prompt = fixme.build_prompt("helo", "custom:Pirate")
+        self.assertIn("make it sound like a pirate. Unless", prompt)
+        self.assertTrue(prompt.endswith("<text>\nhelo\n</text>"))
+        fixme.set_custom_styles([])
+        self.assertNotIn("custom:Pirate", fixme.STYLE_NAMES)
+        self.assertTrue(fixme.build_prompt("helo", "custom:Pirate").startswith(fixme.PROMPTS["polish"]))
+
+    def test_load_custom_styles_ignores_broken_config(self):
+        self.assertEqual(fixme.load_custom_styles([["A", "do x"], ["B", ""]]), [("A", "do x")])
+        self.assertEqual(fixme.load_custom_styles("oops"), [])
+        self.assertEqual(fixme.load_custom_styles(None), [])
+
+    def test_hotkeys_from_old_and_new_config(self):
+        ids = ["polish", "fix", "shorter", "custom:A"]
+        old = {"hotkey_mods": 3, "hotkey_vk": 0x48, "fix_hotkey_vk": 0}  # from FixMe 1.2
+        self.assertEqual(fixme.load_hotkeys(old, ids),
+                         {"polish": (3, 0x48), "fix": (3, 0), "shorter": (0, 0), "custom:A": (0, 0)})
+        new = {"hotkeys": {"polish": [2, 0x4A], "custom:A": [6, 0x4B], "shorter": "bad"}, "hotkey_vk": 0x48}
+        self.assertEqual(fixme.load_hotkeys(new, ids),
+                         {"polish": (2, 0x4A), "fix": fixme.DEFAULT_HOTKEYS["fix"], "shorter": (0, 0),
+                          "custom:A": (6, 0x4B)})
+
 
 class CleanOutputTests(unittest.TestCase):
     def test_strips_code_fence_and_text_tags(self):

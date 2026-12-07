@@ -20,8 +20,10 @@ i realy wnat this tool to works good   ->   I really want this tool to work well
   Tab Tab and the button use your default style.
 - **Wrong keyboard layout:** typed in Hebrew when you meant English (or the other way round)?
   `ךםהק` → `love`, `akuo` → `שלום`
-- **Two styles:** *Fix + rephrase* (the default: fixes mistakes and makes the text read clearly) or
-  *Fix spelling & grammar* (fixes mistakes only and keeps your wording).
+- **Styles:** *Fix + rephrase* (the default: fixes mistakes and makes the text read clearly),
+  *Fix spelling only* (keeps your wording), *More professional*, *Shorter*, *Friendlier* and *Translate to English*.
+- **Your own styles:** describe what Copilot should do in one line (e.g. `Bullet points: turn it into a short list`)
+  and it shows up next to the others, with its own shortcut if you like.
 - **Fast:** FixMe keeps one Copilot connection open, so each fix takes about a second.
 - **Settings in the tray:** account status, model, shortcut, double-Tab, floating button and start with Windows.
 - **Keeps your clipboard:** whatever you had copied (text, images, files, formatted text) is put back after each fix.
@@ -50,6 +52,7 @@ It has no login or server of its own, and each person's fixes count against thei
 | Fix what you just wrote | Tap **Tab Tab** quickly (default style) |
 | Fix and rephrase | **Ctrl+Alt+F** |
 | Fix spelling only | **Ctrl+Alt+G** |
+| Use another style | Right-click the floating button or the tray icon and pick it, or give it a shortcut in Settings |
 | Fix only part of the text | Select it first, then do the above |
 | Open settings | Click the FixMe icon in the taskbar's hidden icons (**^**), or open FixMe from the Start menu again |
 | Move or hide the floating button | Drag it, or right-click it → *Hide this button* |
@@ -67,9 +70,11 @@ Click the tray icon:
 
 - **GitHub Copilot:** which account is signed in, whether FixMe is connected, and *Sign in / Switch account* and *Reconnect* buttons.
 - **Model:** any model your Copilot plan allows. The default is a fast, small model. If your organization has turned it off, FixMe switches to *Auto* by itself and remembers that.
-- **Default style:** what Tab Tab and the floating button do.
-- **Shortcuts:** click *Change…* next to a style and press a new key combination (it must include Ctrl, Alt or Win).
-  Press Backspace instead to turn that shortcut off.
+- **Default style:** what Tab Tab and the floating button do. You can also change it from the floating button's
+  right-click menu.
+- **Your own styles:** click *Edit…* and write one style per line, as `Name: what Copilot should do with your text`.
+- **Shortcuts:** pick a style, click *Change…* and press a new key combination (it must include Ctrl, Alt or Win).
+  Press Backspace instead to turn that shortcut off. Only the first two styles have shortcuts to start with.
 - Turn double-Tab, the floating button, and starting with Windows on or off.
 - **Turned off in:** click *Edit list…* to choose the apps FixMe stays out of (one program per line, e.g. `Code.exe`).
   The list starts with common terminals and code editors; *Add …* adds the app you were last using.
