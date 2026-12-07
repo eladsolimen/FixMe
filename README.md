@@ -66,7 +66,7 @@ Tab isn't held at all in apps where FixMe is turned off, or in full-screen apps 
 Click the tray icon:
 
 - **GitHub Copilot:** which account is signed in, whether FixMe is connected, and *Sign in / Switch account* and *Reconnect* buttons.
-- **Model:** any model your Copilot plan allows. The default is a fast, small model. If your organization has turned it off, FixMe switches to *Auto* by itself.
+- **Model:** any model your Copilot plan allows. The default is a fast, small model. If your organization has turned it off, FixMe switches to *Auto* by itself and remembers that.
 - **Default style:** what Tab Tab and the floating button do.
 - **Shortcuts:** click *Change…* next to a style and press a new key combination (it must include Ctrl, Alt or Win).
   Press Backspace instead to turn that shortcut off.
@@ -80,7 +80,9 @@ Settings are saved in `%USERPROFILE%\.fixme.json`.
 ## Privacy
 
 The text you fix is sent to GitHub Copilot under your own account, just like a Copilot Chat message,
-and follows your organization's Copilot policies. FixMe doesn't store your text anywhere.
+and follows your organization's Copilot policies. FixMe doesn't keep your text: it runs Copilot in its own folder
+(`%LOCALAPPDATA%\FixMe\copilot`), so fixes don't show up in your Copilot session history, and it deletes the
+session files Copilot writes there as soon as a session ends and whenever FixMe starts or exits. Session sync to your GitHub account is off.
 Its log file (`%TEMP%\fixme.log`) records only errors. Copilot runs with all of its tools turned off, so it can't read files or run commands.
 
 ## Troubleshooting

@@ -2,9 +2,11 @@
 
 import importlib.machinery
 import importlib.util
+import json
 import os
 import queue
 import struct
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -72,6 +74,66 @@ class ErrorHandlingTests(unittest.TestCase):
             self.assertTrue(fixme.model_unavailable("Model some-model is not available"))
             self.assertEqual(fixme.MODEL, "auto")
             self.assertFalse(fixme.model_unavailable("Model auto is not available"))
+
+    def test_model_switch_is_reported_so_it_can_be_saved(self):
+        calls = []
+        with mock.patch.object(fixme, "MODEL", "some-model"), mock.patch.object(fixme, "ON_MODEL_SWITCH", [lambda: calls.append(1)]):
+            fixme.model_unavailable("Model some-model is not enabled")
+        self.assertEqual(calls, [1])
+
+    def test_falsy_config_values_are_kept(self):
+        with mock.patch.dict(os.environ, {"FIXME_EFFORT": ""}), tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cfg.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump({"effort": "", "model": None}, f)
+            with mock.patch.object(fixme, "CONFIG_PATH", path):
+                self.assertEqual(fixme._cfg_value("effort", "FIXME_EFFORT", "low"), "")
+                self.assertEqual(fixme._cfg_value("model", "FIXME_MODEL", "m"), "m")
+                self.assertEqual(fixme._cfg_value("missing", "FIXME_MISSING", "d"), "d")
+
+
+class CopilotPrivacyTests(unittest.TestCase):
+    def test_tools_are_really_turned_off(self):
+        args = fixme.copilot_args()
+        self.assertIn("--available-tools=", args)  # a bare --available-tools leaves every tool on
+        self.assertNotIn("--available-tools", args)
+
+    def test_cli_notice_chunk_is_not_part_of_the_answer(self):
+        agent = fixme.CopilotAgent()
+        def update(text):
+            return json.dumps({"method": "session/update", "params": {"sessionId": "s", "update": {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}}) + "\n"
+        agent.proc = types.SimpleNamespace(stdout=[
+            update("Info: Disabled tools: create, edit, powershell, write_agent"), update("The dog "), update("is happy")])
+        agent._reader(agent.proc)
+        self.assertEqual("".join(agent.chunks["s"]), "The dog is happy")
+
+    def test_login_fallback_uses_the_default_copilot_home(self):
+        with mock.patch.object(fixme, "_private_home", True):
+            self.assertEqual(fixme.copilot_env()["COPILOT_HOME"], fixme.PRIVATE_COPILOT_HOME)
+            self.assertFalse(fixme.login_fallback("network error"))
+            self.assertTrue(fixme.login_fallback("Error: not logged in"))
+            self.assertEqual(fixme.copilot_env().get("COPILOT_HOME"), os.environ.get("COPILOT_HOME"))
+            self.assertFalse(fixme.login_fallback("Error: not logged in"))
+
+    def test_history_is_wiped_but_settings_are_kept(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(fixme, "PRIVATE_COPILOT_HOME", home), \
+                mock.patch.object(fixme, "_private_home", True):
+            for p in ("session-state/a/events.jsonl", "session-state/b/events.jsonl", "logs/x.log",
+                      "session-store.db", "session-store.db-wal", "config.json"):
+                os.makedirs(os.path.dirname(os.path.join(home, p)), exist_ok=True)
+                open(os.path.join(home, p), "w").close()
+            fixme.clear_private_history("a")
+            self.assertEqual(os.listdir(os.path.join(home, "session-state")), ["b"])
+            fixme.clear_private_history()
+            self.assertEqual(os.listdir(home), ["config.json"])
+
+    def test_nothing_is_deleted_from_the_users_own_copilot_home(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.object(fixme, "PRIVATE_COPILOT_HOME", home), \
+                mock.patch.object(fixme, "_private_home", False):
+            open(os.path.join(home, "session-store.db"), "w").close()
+            fixme.clear_private_history()
+            self.assertEqual(os.listdir(home), ["session-store.db"])
 
 
 class ClipboardSnapshotTests(unittest.TestCase):
