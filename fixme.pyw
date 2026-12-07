@@ -40,7 +40,7 @@ def _cfg_value(key, env, default):
 
 MODEL = _cfg_value("model", "FIXME_MODEL", "claude-haiku-5.5")
 REASONING_EFFORT = _cfg_value("effort", "FIXME_EFFORT", "low")
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 SESSION_ROTATE_AFTER = 25  # start a fresh Copilot session after this many fixes
 # one global shortcut per style; MOD_CONTROL | MOD_ALT (+F / +G). vk 0 = turned off
 DEFAULT_HOTKEYS = {"polish": (0x0002 | 0x0001, ord("F")), "fix": (0x0002 | 0x0001, ord("G"))}
