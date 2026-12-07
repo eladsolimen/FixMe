@@ -153,7 +153,7 @@ class FakeDesktop:
     def clipboard_restore(self, snap):
         self.clip = snap["snapshot"]
 
-    def run(self, ask_copilot, switch_window=False):
+    def run(self, ask_copilot, switch_window=False, excluded=None):
         user32 = mock.Mock()
         user32.GetForegroundWindow.side_effect = lambda: self.window
 
@@ -162,7 +162,8 @@ class FakeDesktop:
                 self.window = 200
             return ask_copilot(text, mode)
 
-        app = types.SimpleNamespace(events=queue.Queue(), last_external=None, busy=True)
+        app = types.SimpleNamespace(events=queue.Queue(), last_external=None, busy=True,
+                                    excluded_app=lambda hwnd: excluded)
         with mock.patch.multiple(
                 fixme, user32=user32, window_pid=lambda h: 1, wait_modifiers_released=lambda: None,
                 tap=self.tap, copy_and_wait=self.copy_and_wait, collapse_selection=self.collapse_selection,
@@ -224,6 +225,37 @@ class SelectionAfterFixTests(unittest.TestCase):
         with mock.patch.object(fixme, "DESELECT_WITHIN", 0):
             desk.run(fail_copilot)
         self.assertNotIn("collapse", desk.keys)
+
+
+class ExcludedAppsTests(unittest.TestCase):
+    def test_fix_does_nothing_in_an_excluded_app(self):
+        desk = FakeDesktop("git status")
+        events = desk.run(lambda text, mode: "Git status.", excluded="WindowsTerminal.exe")
+        self.assertEqual(desk.keys, [])  # no Ctrl+C: that would stop the running command
+        self.assertEqual(desk.field, "git status")
+        self.assertTrue(any("WindowsTerminal.exe" in e[1] for e in events if e[0] == "toast"))
+
+    def tab(self, allowed):
+        hook = fixme.DoubleTab(lambda: None, allowed=lambda: allowed)
+        key = types.SimpleNamespace(vkCode=fixme.VK_TAB, scanCode=15, flags=0)
+        with mock.patch.object(fixme, "modifiers_down", lambda: False):
+            swallowed = hook._handle(key, True)
+        if hook.pending:
+            hook.pending.cancel()
+        return swallowed
+
+    def test_tab_passes_straight_through_where_tab_tab_is_off(self):
+        self.assertFalse(self.tab(allowed=False))
+
+    def test_tab_is_held_back_elsewhere(self):
+        self.assertTrue(self.tab(allowed=True))
+
+    def test_full_screen_means_captionless_and_covering_the_monitor(self):
+        mon = (0, 0, 1920, 1080)
+        caption, popup = 0x00C00000, 0x80000000
+        self.assertTrue(fixme.covers_monitor(mon, mon, popup))  # a game
+        self.assertFalse(fixme.covers_monitor((-8, -8, 1928, 1088), mon, caption))  # maximized, hidden taskbar
+        self.assertFalse(fixme.covers_monitor((0, 0, 1920, 1040), mon, popup))  # doesn't cover the taskbar
 
 
 if __name__ == "__main__":

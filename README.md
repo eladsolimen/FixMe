@@ -25,6 +25,8 @@ i realy wnat this tool to works good   ->   I really want this tool to work well
 - **Fast:** FixMe keeps one Copilot connection open, so each fix takes about a second.
 - **Settings in the tray:** account status, model, shortcut, double-Tab, floating button and start with Windows.
 - **Keeps your clipboard:** whatever you had copied (text, images, files, formatted text) is put back after each fix.
+- **Stays out of the way:** FixMe is off in terminals and code editors (where Ctrl+A / Ctrl+C mean something else),
+  and Tab Tab is off in full-screen apps and games. Both are editable in Settings.
 
 ## Install
 
@@ -57,6 +59,7 @@ While FixMe is working, the button turns orange. Green means fixed, and red mean
 
 **About Tab:** to tell one Tab from two, FixMe holds a single Tab press for about a third of a second.
 Shift+Tab, Ctrl+Tab and Alt+Tab aren't affected. You can turn double-Tab off in Settings.
+Tab isn't held at all in apps where FixMe is turned off, or in full-screen apps and games.
 
 ## Settings
 
@@ -68,6 +71,9 @@ Click the tray icon:
 - **Shortcuts:** click *Change…* next to a style and press a new key combination (it must include Ctrl, Alt or Win).
   Press Backspace instead to turn that shortcut off.
 - Turn double-Tab, the floating button, and starting with Windows on or off.
+- **Turned off in:** click *Edit list…* to choose the apps FixMe stays out of (one program per line, e.g. `Code.exe`).
+  The list starts with common terminals and code editors; *Add …* adds the app you were last using.
+  The switch under Tab Tab keeps it off in full-screen apps and games.
 
 Settings are saved in `%USERPROFILE%\.fixme.json`.
 

@@ -47,6 +47,13 @@ DOUBLE_TAB_WINDOW = 0.35  # seconds between two Tab presses to count as "fix"
 MAX_CHARS = 6000  # safety net when nothing is selected and Ctrl+A grabs a whole document
 DESELECT_WITHIN = 15  # seconds; after this the user has likely moved on, so leave their caret alone
 TIMEOUT_SEC = 90
+# apps where Ctrl+A / Ctrl+C / Ctrl+V do something else (Ctrl+C stops a terminal command, Ctrl+A
+# selects a whole source file). Editable in Settings.
+DEFAULT_EXCLUDED_APPS = (
+    "WindowsTerminal.exe", "OpenConsole.exe", "conhost.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
+    "wsl.exe", "mintty.exe", "putty.exe", "Code.exe", "Code - Insiders.exe", "Cursor.exe", "devenv.exe",
+    "idea64.exe", "pycharm64.exe", "rider64.exe", "webstorm64.exe", "clion64.exe", "goland64.exe",
+)
 
 PROMPTS = {
     "fix": (
@@ -109,6 +116,16 @@ kernel32.GlobalSize.argtypes = [wintypes.HGLOBAL]
 kernel32.GlobalSize.restype = ctypes.c_size_t
 user32.EnumClipboardFormats.argtypes = [wintypes.UINT]
 user32.EnumClipboardFormats.restype = wintypes.UINT
+kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+kernel32.OpenProcess.restype = wintypes.HANDLE
+kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                                 ctypes.POINTER(wintypes.DWORD)]
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.MonitorFromWindow.restype = wintypes.HMONITOR
+user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.c_void_p]
+user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
 kernel32.CreateMutexW.restype = wintypes.HANDLE
 
@@ -357,9 +374,10 @@ class DoubleTab:
     typing order is preserved. Injected keys (ours or other tools') pass through.
     """
 
-    def __init__(self, on_double, enabled=True):
+    def __init__(self, on_double, enabled=True, allowed=lambda: True):
         self.on_double = on_double
         self.enabled = enabled
+        self.allowed = allowed  # checked per Tab; False lets it straight through, with no delay
         self.lock = threading.Lock()
         self.pending = None
         self.tab_down = False
@@ -397,7 +415,7 @@ class DoubleTab:
 
         with self.lock:
             if (self.enabled and k.vkCode == VK_TAB and down
-                    and not repeat and not modifiers_down()):
+                    and not repeat and not modifiers_down() and self.allowed()):
                 self.swallow_up = True
                 if self.pending is not None:
                     self.pending.cancel()
@@ -425,6 +443,57 @@ def window_pid(hwnd):
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
     return pid.value
+
+
+_process_names = {}
+
+
+def process_name(hwnd):
+    """File name of the program that owns a window, e.g. 'Code.exe' ('' if unknown)."""
+    pid = window_pid(hwnd) if hwnd else 0
+    if not pid:
+        return ""
+    if pid not in _process_names:
+        name = ""
+        h = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if h:
+            buf, size = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
+            if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                name = os.path.basename(buf.value)
+            kernel32.CloseHandle(h)
+        if len(_process_names) > 256:
+            _process_names.clear()
+        _process_names[pid] = name
+    return _process_names[pid]
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+
+def covers_monitor(win, mon, style):
+    """A captionless window covering the whole monitor: a game or a full-screen video/slideshow.
+    (A maximized window keeps its title bar, so it doesn't count even when the taskbar auto-hides.)"""
+    WS_CAPTION = 0x00C00000
+    return ((style & WS_CAPTION) != WS_CAPTION and win[0] <= mon[0] and win[1] <= mon[1]
+            and win[2] >= mon[2] and win[3] >= mon[3])
+
+
+def is_fullscreen(hwnd):
+    if not hwnd:
+        return False
+    cls = ctypes.create_unicode_buffer(32)
+    user32.GetClassNameW(hwnd, cls, 32)
+    if cls.value in ("Progman", "WorkerW"):  # the desktop itself
+        return False
+    r, mi = wintypes.RECT(), MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+    mon = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    if not (user32.GetWindowRect(hwnd, ctypes.byref(r)) and user32.GetMonitorInfoW(mon, ctypes.byref(mi))):
+        return False
+    m = mi.rcMonitor
+    return covers_monitor((r.left, r.top, r.right, r.bottom), (m.left, m.top, m.right, m.bottom),
+                          user32.GetWindowLongPtrW(hwnd, -16))  # GWL_STYLE
 
 
 def resource_path(name):
@@ -1006,6 +1075,17 @@ class SettingsWindow:
         ttk.Checkbutton(w, text="Tap Tab twice quickly to fix (default style)", variable=app.double_tab_on,
                         command=app._toggle_double_tab).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
         row += 1
+        ttk.Checkbutton(w, text="…but not in full-screen apps and games", variable=app.skip_fullscreen_on,
+                        command=app._toggle_skip_fullscreen).grid(row=row, column=0, columnspan=3, sticky="w",
+                                                                  padx=(20, 0), pady=2)
+        row += 1
+        ttk.Label(w, text="Turned off in", font=f).grid(row=row, column=0, columnspan=2, sticky="w")
+        self.excl_var = tk.StringVar()
+        ttk.Label(w, textvariable=self.excl_var, font=f, foreground=self.GREY).grid(
+            row=row, column=1, sticky="e", padx=12)
+        ttk.Button(w, text="Edit list…", width=16, command=self.edit_excluded).grid(row=row, column=2, sticky="e", pady=2)
+        self._show_excluded()
+        row += 1
 
         section("General")
         ttk.Checkbutton(w, text="Show the floating button", variable=app.show_button_on,
@@ -1108,6 +1188,55 @@ class SettingsWindow:
         else:
             self.app.toast("No log yet", "info")
 
+    # ---- apps FixMe stays out of
+    def _show_excluded(self):
+        n = len(self.app.excluded_apps)
+        self.excl_var.set(f"{n} app{'s' if n != 1 else ''}" if n else "no apps")
+
+    def edit_excluded(self):
+        from tkinter import ttk
+        d = tk.Toplevel(self.win)
+        d.title("Turn FixMe off in…")
+        d.transient(self.win)
+        d.resizable(False, False)
+        d.configure(padx=14, pady=12)
+        try:
+            d.iconbitmap(resource_path("fixme.ico"))
+        except tk.TclError:
+            pass
+        ttk.Label(d, text="FixMe does nothing in these apps (one program per line, e.g. Code.exe).\n"
+                          "Use it for terminals, code editors and games, where Ctrl+A / Ctrl+C mean something else.",
+                  font=("Segoe UI", 9), justify="left").pack(anchor="w")
+        box = tk.Text(d, width=46, height=12, font=("Consolas", 10), undo=True)
+        box.pack(fill="both", pady=8)
+        box.insert("1.0", "\n".join(self.app.excluded_apps))
+
+        def lines():
+            return [ln.strip() for ln in box.get("1.0", "end").splitlines() if ln.strip()]
+
+        def put(apps):
+            box.delete("1.0", "end")
+            box.insert("1.0", "\n".join(apps))
+
+        btns = ttk.Frame(d)
+        btns.pack(fill="x")
+        last = process_name(self.app.last_external)
+        if last and last.lower() not in ("explorer.exe",):
+            ttk.Button(btns, text=f"Add {last}",
+                       command=lambda: put(lines() + [last]) if last.lower() not in map(str.lower, lines()) else None
+                       ).pack(side="left")
+        ttk.Button(btns, text="Reset", command=lambda: put(DEFAULT_EXCLUDED_APPS)).pack(side="left", padx=6)
+
+        def save():
+            self.app.set_excluded_apps(lines())
+            self._show_excluded()
+            d.destroy()
+
+        ttk.Button(btns, text="Cancel", command=d.destroy).pack(side="right")
+        ttk.Button(btns, text="Save", command=save).pack(side="right", padx=6)
+        d.grab_set()
+        box.focus_set()
+
     # ---- shortcut capture
     def update_hotkey(self):
         for mode, var in self.hk_vars.items():
@@ -1200,7 +1329,12 @@ class FixMe:
         for mode, (mk, vk_key) in HOTKEY_CFG.items():
             self.hotkeys[mode] = (self.cfg.get(mk, DEFAULT_HOTKEYS[mode][0]), self.cfg.get(vk_key, DEFAULT_HOTKEYS[mode][1]))
         self.settings = None
-        self.double_tab = DoubleTab(lambda: self.events.put(("trigger", None)), self.double_tab_on.get())
+        self.excluded_apps = list(self.cfg.get("excluded_apps", DEFAULT_EXCLUDED_APPS))
+        self._excluded = {a.lower() for a in self.excluded_apps}
+        self.skip_fullscreen_on = tk.BooleanVar(value=self.cfg.get("skip_fullscreen", True))
+        self._skip_fullscreen = self.skip_fullscreen_on.get()  # plain copy for the keyboard-hook thread
+        self.double_tab = DoubleTab(lambda: self.events.put(("trigger", None)), self.double_tab_on.get(),
+                                    self._tab_tab_allowed)
         self.menu = tk.Menu(self.root, tearoff=0)
         self.menu.add_command(command=lambda: self.trigger("polish"))
         self.menu.add_command(command=lambda: self.trigger("fix"))
@@ -1278,7 +1412,8 @@ class FixMe:
         if self.root.winfo_viewable():
             self.cfg.update(x=self.root.winfo_x(), y=self.root.winfo_y())
         self.cfg.update(mode=self.mode.get(), double_tab=self.double_tab_on.get(),
-                        show_button=self.show_button_on.get())
+                        show_button=self.show_button_on.get(), excluded_apps=self.excluded_apps,
+                        skip_fullscreen=self.skip_fullscreen_on.get())
         for mode, (mk, vk_key) in HOTKEY_CFG.items():
             self.cfg[mk], self.cfg[vk_key] = self.hotkeys[mode]
         try:
@@ -1290,6 +1425,25 @@ class FixMe:
     def _toggle_double_tab(self):
         self.double_tab.enabled = self.double_tab_on.get()
         self._save_cfg()
+
+    # ---- apps FixMe stays out of
+    def set_excluded_apps(self, apps):
+        self.excluded_apps = list(dict.fromkeys(a.strip() for a in apps if a.strip()))
+        self._excluded = {a.lower() for a in self.excluded_apps}
+        self._save_cfg()
+
+    def _toggle_skip_fullscreen(self):
+        self._skip_fullscreen = self.skip_fullscreen_on.get()
+        self._save_cfg()
+
+    def excluded_app(self, hwnd):
+        """Name of the excluded app that owns hwnd, or None."""
+        name = process_name(hwnd)
+        return name if name.lower() in self._excluded else None
+
+    def _tab_tab_allowed(self):
+        fg = user32.GetForegroundWindow()
+        return not (self.excluded_app(fg) or (self._skip_fullscreen and is_fullscreen(fg)))
 
     def _toggle_button(self):
         if self.show_button_on.get():
@@ -1436,6 +1590,9 @@ class FixMe:
                     time.sleep(0.15)
             if not target:
                 raise RuntimeError("Click into the text you want to fix first")
+            app_name = self.excluded_app(target)
+            if app_name:
+                raise RuntimeError(f"FixMe is turned off in {app_name} - you can change this in Settings")
 
             wait_modifiers_released()
             orig_clip = clipboard_snapshot()
