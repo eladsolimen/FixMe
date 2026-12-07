@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from ctypes import wintypes
 
 # ---------------------------------------------------------------- settings
@@ -48,6 +49,9 @@ DOUBLE_TAB_WINDOW = 0.35  # seconds between two Tab presses to count as "fix"
 MAX_CHARS = 6000  # safety net when nothing is selected and Ctrl+A grabs a whole document
 DESELECT_WITHIN = 15  # seconds; after this the user has likely moved on, so leave their caret alone
 TIMEOUT_SEC = 90
+PREVIEW_TIMEOUT = 120  # seconds an unanswered preview stays up (then the original text is kept)
+PREVIEW_LINES = 14
+VK_RETURN, VK_ESCAPE = 0x0D, 0x1B
 # apps where Ctrl+A / Ctrl+C / Ctrl+V do something else (Ctrl+C stops a terminal command, Ctrl+A
 # selects a whole source file). Editable in Settings.
 DEFAULT_EXCLUDED_APPS = (
@@ -466,6 +470,7 @@ class DoubleTab:
         self.pending = None
         self.tab_down = False
         self.swallow_up = False
+        self.key_filter = None  # while a preview is open: f(vk, down) -> True to swallow the key
         self._proc = LowLevelKeyboardProc(self._hook)  # keep a reference alive
 
     def install(self):
@@ -486,6 +491,9 @@ class DoubleTab:
         return user32.CallNextHookEx(None, n, wp, lp)
 
     def _handle(self, k, down):
+        key_filter = self.key_filter
+        if key_filter is not None and key_filter(k.vkCode, down):
+            return True
         if k.vkCode == VK_TAB and not down:
             self.tab_down = False
             if self.swallow_up:
@@ -582,6 +590,116 @@ def is_fullscreen(hwnd):
 
 def resource_path(name):
     return os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), name)
+
+
+_DIFF_TOKEN_RE = re.compile(r"\s+|\w+|[^\w\s]")
+
+
+def diff_segments(old, new):
+    """Word-level diff -> [(kind, text)], kind 'same', 'del' or 'add'; changes merge across spaces."""
+    import difflib
+    a, b = _DIFF_TOKEN_RE.findall(old), _DIFF_TOKEN_RE.findall(new)
+    ops = difflib.SequenceMatcher(None, a, b, autojunk=False).get_opcodes()
+    segs, dels, adds = [], [], []
+    for i, (op, a1, a2, b1, b2) in enumerate(ops):
+        same = "".join(a[a1:a2])
+        # a lone space between two changes reads better as part of one bigger change
+        if op == "equal" and (same.strip() or i in (0, len(ops) - 1)):
+            if dels or adds:
+                segs += [(k, "".join(t)) for k, t in (("del", dels), ("add", adds)) if t]
+                dels, adds = [], []
+            segs.append(("same", same))
+        else:
+            dels += a[a1:a2]
+            adds += b[b1:b2]
+    segs += [(k, "".join(t)) for k, t in (("del", dels), ("add", adds)) if t]
+    return segs
+
+
+_RTL_RE = re.compile("[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
+_LTR_RE = re.compile("[0-9A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u04ff]")
+
+
+def _visual_order(line, rtl):
+    while line and line[-1][1].isspace():
+        line.pop()
+    if not rtl:
+        return line
+    out, run = [], []  # reverse the words, but keep runs of English words/numbers in their own order
+
+    def flush():
+        trailing = []
+        while run and not _LTR_RE.search(run[-1][1]):
+            trailing.insert(0, run.pop())
+        out.extend(run[::-1] + trailing)
+        run.clear()
+
+    for tok in reversed(line):
+        text = tok[1]
+        if _RTL_RE.search(text) or not (run or _LTR_RE.search(text)):
+            flush()
+            out.append(tok)
+        else:  # English words, numbers, and the spaces/punctuation inside them ("1.3", "FixMe v2")
+            run.append(tok)
+    flush()
+    return out
+
+
+def layout_diff(segs, measure, max_width):
+    """Wrap diff segments into lines -> [(rtl, [(kind, text)])], in the order to draw them.
+    Tk draws words left to right even in Hebrew or Arabic, so right-to-left lines are reordered here."""
+    paras, cur, prev = [], [], None
+    for kind, text in segs:
+        if prev == "del" and kind == "add":
+            cur.append(("same", " "))  # don't glue the old and the new words together
+        prev = kind
+        for i, part in enumerate(text.split("\n")):
+            if i:
+                paras.append(cur)
+                cur = []
+            cur += [(kind, tok) for tok in _DIFF_TOKEN_RE.findall(part) if tok]
+    paras.append(cur)
+    lines = []
+    for toks in paras:
+        first = re.search(f"{_RTL_RE.pattern}|[A-Za-z]", "".join(t for _, t in toks))
+        rtl = bool(first and _RTL_RE.match(first.group()))
+        line, width = [], 0
+        for kind, tok in toks:
+            w = measure(tok)
+            if line and line[-1][1].isspace() and not tok.isspace() and width + w > max_width:
+                lines.append((rtl, _visual_order(line, rtl)))
+                line, width = [], 0
+            if line or not tok.isspace():
+                line.append((kind, tok))
+                width += w
+        lines.append((rtl, _visual_order(line, rtl)))
+    return lines
+
+
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD), ("hwndActive", wintypes.HWND),
+                ("hwndFocus", wintypes.HWND), ("hwndCapture", wintypes.HWND), ("hwndMenuOwner", wintypes.HWND),
+                ("hwndMoveSize", wintypes.HWND), ("hwndCaret", wintypes.HWND), ("rcCaret", wintypes.RECT)]
+
+
+user32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(GUITHREADINFO)]
+user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+
+
+def popup_anchor(hwnd):
+    """(x, y, work area) to show a popup under the caret in hwnd, or near the bottom of the window."""
+    gti = GUITHREADINFO(cbSize=ctypes.sizeof(GUITHREADINFO))
+    mi = MONITORINFO(cbSize=ctypes.sizeof(MONITORINFO))
+    user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, 2), ctypes.byref(mi))
+    work = (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+    tid = user32.GetWindowThreadProcessId(hwnd, None)
+    if user32.GetGUIThreadInfo(tid, ctypes.byref(gti)) and gti.hwndCaret:
+        pt = wintypes.POINT(gti.rcCaret.left, gti.rcCaret.bottom)
+        user32.ClientToScreen(gti.hwndCaret, ctypes.byref(pt))
+        return pt.x, pt.y + 6, work
+    r = wintypes.RECT()
+    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    return (r.left + r.right) // 2, max(r.top, r.bottom - 260), work
 
 
 MODIFIER_VKS = {0x10, 0x11, 0x12, 0x5B, 0x5C, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5}
@@ -1205,6 +1323,9 @@ class SettingsWindow:
             row=row, column=1, sticky="e", padx=12)
         ttk.Button(w, text="Edit…", width=16, command=self.edit_styles).grid(row=row, column=2, sticky="e", pady=2)
         row += 1
+        ttk.Checkbutton(w, text="Show the changes before replacing my text", variable=app.preview_on,
+                        command=app._toggle_preview).grid(row=row, column=0, columnspan=3, sticky="w", pady=2)
+        row += 1
 
         section("Shortcuts")
         self.hk_box = ttk.Combobox(w, state="readonly", width=18, font=f)
@@ -1542,6 +1663,8 @@ class FixMe:
         self._excluded = {a.lower() for a in self.excluded_apps}
         self.skip_fullscreen_on = tk.BooleanVar(value=self.cfg.get("skip_fullscreen", True))
         self._skip_fullscreen = self.skip_fullscreen_on.get()  # plain copy for the keyboard-hook thread
+        self.preview_on = tk.BooleanVar(value=self.cfg.get("preview", False))
+        self._preview = self.preview_on.get()  # plain copy for the worker thread
         self.double_tab = DoubleTab(lambda: self.events.put(("trigger", None)), self.double_tab_on.get(),
                                     self._tab_tab_allowed)
         self.menu = tk.Menu(self.root, tearoff=0)
@@ -1615,7 +1738,7 @@ class FixMe:
             self.cfg.update(x=self.root.winfo_x(), y=self.root.winfo_y())
         self.cfg.update(mode=self.mode.get(), double_tab=self.double_tab_on.get(),
                         show_button=self.show_button_on.get(), excluded_apps=self.excluded_apps,
-                        skip_fullscreen=self.skip_fullscreen_on.get())
+                        skip_fullscreen=self.skip_fullscreen_on.get(), preview=self.preview_on.get())
         for mode, (mk, vk_key) in LEGACY_HOTKEY_CFG.items():  # older FixMe versions read these
             self.cfg[mk], self.cfg[vk_key] = self.hotkeys[mode]
         self.cfg["hotkeys"] = {m: list(hk) for m, hk in self.hotkeys.items()}
@@ -1634,6 +1757,10 @@ class FixMe:
     def set_excluded_apps(self, apps):
         self.excluded_apps = list(dict.fromkeys(a.strip() for a in apps if a.strip()))
         self._excluded = {a.lower() for a in self.excluded_apps}
+        self._save_cfg()
+
+    def _toggle_preview(self):
+        self._preview = self.preview_on.get()
         self._save_cfg()
 
     def _toggle_skip_fullscreen(self):
@@ -1680,6 +1807,7 @@ class FixMe:
         m.add_separator()
         m.add_command(label="Settings…", command=self.open_settings)
         m.add_checkbutton(label="Double-Tab to fix", variable=self.double_tab_on, command=self._toggle_double_tab)
+        m.add_checkbutton(label="Show changes first", variable=self.preview_on, command=self._toggle_preview)
         m.add_cascade(label="Default style", menu=sm)
         m.add_separator()
         m.add_command(label="Hide this button", command=lambda: (self.show_button_on.set(False), self._toggle_button()))
@@ -1768,6 +1896,8 @@ class FixMe:
                     self.open_settings()
                 elif ev[0] == "hotkey":
                     self._on_hotkey(*ev[1:])
+                elif ev[0] == "preview":
+                    self._show_preview(*ev[1:])
                 elif ev[0] == "model_auto":  # the chosen model isn't enabled: remember the fallback
                     self.cfg["model"] = "auto"
                     self._save_cfg()
@@ -1821,6 +1951,99 @@ class FixMe:
         t.geometry(f"+{x}+{y}")
         t.after(6000 if kind == "err" else 4000, t.destroy)
 
+    # ---- preview before replacing
+    def _show_preview(self, old, new, target, mode, decide, done):
+        """Popup with the changes; never takes focus, so the text stays selected in the target app."""
+        bg, grey = "#ffffff", "#57606a"
+        t = tk.Toplevel(self.root)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        box = tk.Frame(t, bg=bg, padx=12, pady=10, highlightthickness=1, highlightbackground="#d0d7de")
+        box.pack()
+        tk.Label(box, text=f"FixMe · {STYLE_NAMES.get(mode, mode)}", bg=bg, fg=grey,
+                 font=("Segoe UI", 8)).pack(anchor="w")
+        font = tkfont.Font(family="Segoe UI", size=10)
+        lines = layout_diff(diff_segments(old, new), font.measure, 34 * font.measure("0"))
+        if len(lines) > PREVIEW_LINES:
+            more = len(lines) - PREVIEW_LINES + 1
+            lines = lines[:PREVIEW_LINES - 1] + [(False, [("more", f"… {more} more lines")])]
+        widest = max((sum(font.measure(s) for _, s in line) for _, line in lines), default=0)
+        txt = tk.Text(box, wrap="none", width=max(24, -(-widest // font.measure("0"))), height=len(lines),
+                      font=font, relief="flat", bg=bg, highlightthickness=0, cursor="arrow", takefocus=0,
+                      padx=0, pady=4)
+        txt.tag_configure("del", foreground="#cf222e", background="#ffebe9", overstrike=True)
+        txt.tag_configure("add", foreground="#116329", background="#dafbe1")
+        txt.tag_configure("more", foreground=grey)
+        txt.tag_configure("rtl", justify="right")
+        for i, (rtl, line) in enumerate(lines):
+            extra = ("rtl",) if rtl else ()
+            if rtl:
+                txt.insert("end", " ", extra)  # else the empty space left of the line takes the first word's colour
+            for j, (kind, s) in enumerate(line):
+                # a tag per word keeps Tk from drawing several words in one call, which Windows would reorder again
+                txt.insert("end", s, ((kind,) if kind != "same" else ()) + extra + (f"w{j % 2}",))
+            if i < len(lines) - 1:
+                txt.insert("end", "\n", extra)
+        txt.configure(state="disabled")
+        for seq in ("<Button-1>", "<B1-Motion>", "<Double-1>"):
+            txt.bind(seq, lambda _e: "break")  # clicking would focus (and activate) the popup
+        txt.pack(anchor="w")
+        bar = tk.Frame(box, bg=bg)
+        bar.pack(fill="x", pady=(6, 0))
+        tk.Label(bar, text="Enter  replace     Esc  keep yours", bg=bg, fg=grey,
+                 font=("Segoe UI", 8)).pack(side="left")
+        for label, choice, colors in (("Keep yours", "keep", ("#f6f8fa", "#24292f")),
+                                      ("Replace", "replace", ("#1f883d", "white"))):
+            b = tk.Label(bar, text=label, bg=colors[0], fg=colors[1], font=("Segoe UI", 9), padx=10, pady=2,
+                         cursor="hand2")
+            b.bind("<Button-1>", lambda _e, c=choice: decide(c))
+            b.pack(side="right", padx=(6, 0))
+        t.update_idletasks()
+        h = user32.GetAncestor(t.winfo_id(), 2)
+        user32.SetWindowLongPtrW(h, -20, user32.GetWindowLongPtrW(h, -20) | 0x08000000 | 0x80 | 0x8)
+
+        x, y, (left, top, right, bottom) = popup_anchor(target)
+        w_, h_ = t.winfo_reqwidth(), t.winfo_reqheight()
+        x = max(left + 8, min(x - 16, right - w_ - 8))
+        if y + h_ > bottom - 8:  # no room under the caret: go above it
+            y = max(top + 8, y - h_ - 36)
+        t.geometry(f"+{x}+{y}")
+
+        def watch():
+            fg = user32.GetForegroundWindow()
+            if not done.is_set() and fg != target and fg and window_pid(fg) != os.getpid():
+                decide("keep")  # the user went somewhere else
+            if done.is_set():
+                t.destroy()
+            else:
+                t.after(100, watch)
+        watch()
+
+    def _confirm(self, old, new, target, mode):
+        """Worker thread: show the preview and wait. True = replace the text."""
+        done, choice = threading.Event(), []
+
+        def decide(c):
+            if not done.is_set():
+                choice.append(c)
+                done.set()
+
+        def key_filter(vk, down):  # runs in the keyboard hook: keep it quick
+            if vk in MODIFIER_VKS:
+                return False
+            if down:  # any other key keeps the original - and is swallowed, so it can't type over the selection
+                decide("replace" if vk == VK_RETURN else "keep")
+            return vk in (VK_RETURN, VK_ESCAPE) or down
+
+        self.double_tab.key_filter = key_filter
+        try:
+            self.events.put(("preview", old, new, target, mode, decide, done))
+            done.wait(PREVIEW_TIMEOUT)
+        finally:
+            self.double_tab.key_filter = None
+            decide("keep")
+        return choice[0] == "replace"
+
     # ---- the actual work
     def trigger(self, mode=None):
         if self.busy:
@@ -1867,6 +2090,14 @@ class FixMe:
                 state = "ok"
                 self.events.put(("toast", "Looks good already 👍", "info"))
                 return
+
+            if self._preview:
+                keep = not self._confirm(text, fixed, target, mode)
+                if selected_all_at is not None:
+                    selected_all_at = time.time()  # the user was busy with the preview, not elsewhere
+                if keep:
+                    state = "idle"
+                    return
 
             if user32.GetForegroundWindow() != target:
                 clipboard_set(fixed)

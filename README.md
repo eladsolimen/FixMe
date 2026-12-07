@@ -25,6 +25,8 @@ i realy wnat this tool to works good   ->   I really want this tool to work well
 - **Your own styles:** describe what Copilot should do in one line (e.g. `Bullet points: turn it into a short list`)
   and it shows up next to the others, with its own shortcut if you like.
 - **Fast:** FixMe keeps one Copilot connection open, so each fix takes about a second.
+- **See the changes first (optional):** a small popup shows what's removed and added (Hebrew too), and
+  **Enter** replaces your text while **Esc** keeps it.
 - **Settings in the tray:** account status, model, shortcut, double-Tab, floating button and start with Windows.
 - **Keeps your clipboard:** whatever you had copied (text, images, files, formatted text) is put back after each fix.
 - **Stays out of the way:** FixMe is off in terminals and code editors (where Ctrl+A / Ctrl+C mean something else),
@@ -73,6 +75,9 @@ Click the tray icon:
 - **Default style:** what Tab Tab and the floating button do. You can also change it from the floating button's
   right-click menu.
 - **Your own styles:** click *Edit…* and write one style per line, as `Name: what Copilot should do with your text`.
+- **Show the changes before replacing my text:** off by default. When it's on, a popup appears next to your text after
+  each fix: **Enter** (or *Replace*) puts the fix in, and **Esc**, any other key, or clicking somewhere else keeps
+  what you wrote.
 - **Shortcuts:** pick a style, click *Change…* and press a new key combination (it must include Ctrl, Alt or Win).
   Press Backspace instead to turn that shortcut off. Only the first two styles have shortcuts to start with.
 - Turn double-Tab, the floating button, and starting with Windows on or off.

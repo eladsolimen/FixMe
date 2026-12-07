@@ -7,6 +7,7 @@ import os
 import queue
 import struct
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -256,7 +257,7 @@ class FakeDesktop:
     def clipboard_restore(self, snap):
         self.clip = snap["snapshot"]
 
-    def run(self, ask_copilot, switch_window=False, excluded=None):
+    def run(self, ask_copilot, switch_window=False, excluded=None, preview=None):
         user32 = mock.Mock()
         user32.GetForegroundWindow.side_effect = lambda: self.window
 
@@ -266,7 +267,8 @@ class FakeDesktop:
             return ask_copilot(text, mode)
 
         app = types.SimpleNamespace(events=queue.Queue(), last_external=None, busy=True,
-                                    excluded_app=lambda hwnd: excluded)
+                                    excluded_app=lambda hwnd: excluded, _preview=preview is not None,
+                                    _confirm=lambda *a: preview == "replace")
         with mock.patch.multiple(
                 fixme, user32=user32, window_pid=lambda h: 1, wait_modifiers_released=lambda: None,
                 tap=self.tap, copy_and_wait=self.copy_and_wait, collapse_selection=self.collapse_selection,
@@ -328,6 +330,59 @@ class SelectionAfterFixTests(unittest.TestCase):
         with mock.patch.object(fixme, "DESELECT_WITHIN", 0):
             desk.run(fail_copilot)
         self.assertNotIn("collapse", desk.keys)
+
+
+class PreviewTests(unittest.TestCase):
+    def test_diff_groups_changed_words(self):
+        segs = fixme.diff_segments("teh meeting is tomorow", "The meeting is tomorrow.")
+        self.assertEqual(segs, [("del", "teh"), ("add", "The"), ("same", " meeting is "),
+                                ("del", "tomorow"), ("add", "tomorrow.")])
+        self.assertEqual(fixme.diff_segments("this is helo wrold", "this is hello world")[1:],
+                         [("del", "helo wrold"), ("add", "hello world")])
+
+    def test_accepted_preview_pastes(self):
+        desk = FakeDesktop("helo")
+        desk.run(lambda text, mode: "Hello.", preview="replace")
+        self.assertEqual(desk.field, "Hello.")
+
+    def test_rejected_preview_keeps_text_and_deselects(self):
+        desk = FakeDesktop("helo")
+        desk.run(lambda text, mode: "Hello.", preview="keep")
+        self.assertEqual((desk.field, desk.selection), ("helo", ""))
+        self.assertEqual(desk.clip, "user's clipboard")
+
+    def confirm_with_keys(self, *keys):
+        app = types.SimpleNamespace(events=queue.Queue(), double_tab=types.SimpleNamespace(key_filter=None))
+        result, swallowed = [], []
+        worker = threading.Thread(target=lambda: result.append(fixme.FixMe._confirm(app, "a", "b", 1, "fix")))
+        worker.start()
+        app.events.get(timeout=2)  # the popup request
+        for vk, down in keys:
+            swallowed.append(app.double_tab.key_filter(vk, down))
+        worker.join(2)
+        self.assertIsNone(app.double_tab.key_filter)
+        return result[0], swallowed
+
+    def test_enter_replaces_and_is_swallowed(self):
+        self.assertEqual(self.confirm_with_keys((fixme.VK_RETURN, True)), (True, [True]))
+
+    def test_any_other_key_keeps_text_and_cannot_type_over_it(self):
+        self.assertEqual(self.confirm_with_keys((fixme.VK_SHIFT, True), (ord("X"), True)), (False, [False, True]))
+
+    @staticmethod
+    def drawn(lines):
+        return [(rtl, "".join(t for _, t in line)) for rtl, line in lines]
+
+    def test_layout_wraps_between_words(self):
+        segs = fixme.diff_segments("teh meeting is tomorow", "The meeting is tomorrow.")
+        self.assertEqual(self.drawn(fixme.layout_diff(segs, len, 16)),
+                         [(False, "teh The meeting"), (False, "is tomorow"), (False, "tomorrow.")])
+
+    def test_layout_puts_right_to_left_lines_in_drawing_order(self):
+        # Tk draws words left to right, so a Hebrew line is reversed - but "v1.3" keeps its order
+        segs = fixme.diff_segments("שלום עולם v1.3\nתודה", "שלום עולם v1.3\nתודה!")
+        self.assertEqual(self.drawn(fixme.layout_diff(segs, len, 100)),
+                         [(True, "v1.3 עולם שלום"), (True, "!תודה")])
 
 
 class ExcludedAppsTests(unittest.TestCase):
